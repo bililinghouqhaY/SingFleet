@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"singplane/server/internal/db"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/service"
 )
 
 func syncAgent(t *testing.T, app http.Handler, nodeToken, body string, wantStatus int) *httptest.ResponseRecorder {

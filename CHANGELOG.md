@@ -14,14 +14,14 @@
 
 - **完整备份强制加密与 Passkey 还原** · 导出或下载 `full` 范围备份/快照强制要求 ≥8 位口令并以 `AES-256-GCM` 加密（`.enc.json`），禁止明文下载；完整快照现包含管理员与成员 Passkey 凭据，恢复后自动清理失效会话与节点令牌缓存，并兼容旧版无 Passkey 备份的安全提示与回退。
 - **Agent 同步与 Cloudflare 边缘 IP 防误封加固** · 已认证的 `POST /api/v1/agent/sync` 节点通过内存令牌缓存绕过 IP 封禁过滤并切入独立 `node:<id>` 限流桶，免受限流与超大包误触发安全封禁；主动防御中心将 Cloudflare 官方边缘 IPv4/IPv6 网段纳入封禁豁免。
-- **中转路由私网与 IMDS 隔离加固** · 启用 `block_private_egress` 时，Agent 在放行托管中转（`singplane-relay-*`）直连前优先拦截回环、链路本地与云元数据地址（`127.0.0.0/8`、`169.254.0.0/16`、`100.100.100.200/32`、`fe80::/10`、`fd00:ec2::254/128` 等），常规代理流量继续全量禁止私网出站。
+- **中转路由私网与 IMDS 隔离加固** · 启用 `block_private_egress` 时，Agent 在放行托管中转（`singfleet-relay-*`）直连前优先拦截回环、链路本地与云元数据地址（`127.0.0.0/8`、`169.254.0.0/16`、`100.100.100.200/32`、`fe80::/10`、`fd00:ec2::254/128` 等），常规代理流量继续全量禁止私网出站。
 - **Nginx 源站双向 TLS 模板** · [nginx.conf.example](scripts/nginx.conf.example) 补充可选的 Cloudflare Authenticated Origin Pulls（mTLS）注释模板，便于一键阻断绕过 CDN 直连 443 源站。
 
 ### 改进（Changed）
 
-- **Agent OTA 试运行窗口与崩溃自动回滚** · `singplane-agent` 新增 OTA 试运行状态跟踪，首次同步成功自动转正，启动崩溃循环或连续同步失败则校验 `.bak` 摘要自动回滚并拉黑问题版本；[install-agent.sh](scripts/install-agent.sh) 为 systemd 单元补齐 `StartLimitIntervalSec=120` / `StartLimitBurst=10` 避免试运行窗口提前触发重启熔断。
+- **Agent OTA 试运行窗口与崩溃自动回滚** · `singfleet-agent` 新增 OTA 试运行状态跟踪，首次同步成功自动转正，启动崩溃循环或连续同步失败则校验 `.bak` 摘要自动回滚并拉黑问题版本；[install-agent.sh](scripts/install-agent.sh) 为 systemd 单元补齐 `StartLimitIntervalSec=120` / `StartLimitBurst=10` 避免试运行窗口提前触发重启熔断。
 - **SQLite WAL 读写池分离与热路径瘦身** · 控制面为 SQLite 启用 `_txlock=immediate` 写连接与独立 8 连接只读 WAL 池（`mode=ro` + `query_only=ON`），订阅渲染、分析与安全概览走只读池；将历史表清理从节点同步热路径剥离至后台定时维护。
-- **发行流水线前置测试门禁** · [release-singplane.yml](.github/workflows/release-singplane.yml) 在构建 Server 与 Agent 双架构发行产物前新增 `test-server`、`test-agent`、`test-web` 自动化测试门禁。
+- **发行流水线前置测试门禁** · [release-singfleet.yml](.github/workflows/release-singfleet.yml) 在构建 Server 与 Agent 双架构发行产物前新增 `test-server`、`test-agent`、`test-web` 自动化测试门禁。
 
 ## [1.3.0] - 2026-12-26
 
@@ -29,8 +29,8 @@
 
 - **仪表盘物理节点流量池、自定义 Bento 布局与外观工作室** · 仪表盘新增物理节点流量池总览与 12 列 Windows 磁贴风格可拖拽/缩放 Bento 网格（支持布局持久化）。新增侧滑外观工作室（Appearance Studio）与 `/api/v1/ui-appearance` 公共配置接口，支持实时切换主题配色、品牌图标与站点名称。
 - **可复用 MRS / 标准订阅叠加图层（Overlay Layers）** · 在 MRS Studio 与标准订阅工作台新增可复用叠加图层（`mrs_layers` / `user_mrs_layers`），支持按成员勾选绑定、叠加预览及完整配置快照备份与恢复。
-- **沙箱化 `mihomo -t` 内核校验** · 在 MRS 与标准订阅保存和预览时自动调用沙箱化 `mihomo -t` 对渲染结果执行内核级语法与配置校验（支持 `SINGPLANE_MIHOMO_BIN` 与 `SINGPLANE_MIHOMO_GEODATA_DIR`），提前拦截无效配置并在预览弹窗展示诊断信息。
-- **Agent 自愈 Watchdog 与离线 Ed25519 OTA 签名脚本** · `singplane-agent` 新增指数退避 `sing-box` 自愈看门狗（`watchdog.rs`，支持崩溃/假死检测与 OpenRC `zap` + `start` 恢复），[install-agent.sh](scripts/install-agent.sh) 升级 Alpine OpenRC 为带重启限流的 `supervise-daemon`。新增 [publish-agent-ota.py](scripts/publish-agent-ota.py) 离线 Ed25519 密钥生成与 `singplane-agent-ota-v1` 签名发布工具，配置 `agent_ota_public_key` 后安装命令自动附带 `--ota-public-key`，控制台升级弹窗支持预签名版本一键下发。
+- **沙箱化 `mihomo -t` 内核校验** · 在 MRS 与标准订阅保存和预览时自动调用沙箱化 `mihomo -t` 对渲染结果执行内核级语法与配置校验（支持 `SINGFLEET_MIHOMO_BIN` 与 `SINGFLEET_MIHOMO_GEODATA_DIR`），提前拦截无效配置并在预览弹窗展示诊断信息。
+- **Agent 自愈 Watchdog 与离线 Ed25519 OTA 签名脚本** · `singfleet-agent` 新增指数退避 `sing-box` 自愈看门狗（`watchdog.rs`，支持崩溃/假死检测与 OpenRC `zap` + `start` 恢复），[install-agent.sh](scripts/install-agent.sh) 升级 Alpine OpenRC 为带重启限流的 `supervise-daemon`。新增 [publish-agent-ota.py](scripts/publish-agent-ota.py) 离线 Ed25519 密钥生成与 `singfleet-agent-ota-v1` 签名发布工具，配置 `agent_ota_public_key` 后安装命令自动附带 `--ota-public-key`，控制台升级弹窗支持预签名版本一键下发。
 - **安全与订阅审计全量 IP 脱敏眼开关** · 安全防御中心（`SecurityView`）与订阅审计（`SubAuditView`）默认继续脱敏展示来源 IP，管理员可按需点击眼睛图标临时查看完整 IP（服务端支持 `reveal_ip=1` 并配合前端自动重新隐藏）。
 
 ### 改进（Changed）
@@ -67,7 +67,7 @@
 
 - **多格式订阅与门户** · 普通订阅默认输出 Mihomo YAML，也可用 `?format=singbox` 获取 sing-box JSON、`?format=uri` 获取节点链接列表、`?format=base64` 获取其 Base64 编码。普通订阅和 MRS 继续使用各自的令牌。成员门户在浏览器本地生成订阅二维码并弹窗显示，订阅地址无需发送给第三方。
 - **协议与中转** · 端点支持 AnyTLS 入站。中转节点可由 sing-box 原生托管 TCP 或 UDP 转发，控制台按线路列出中转、落地节点的防火墙放行端口和 NAT 映射。
-- **Agent 自升级与解锁探测** · `singplane-agent` 支持 Ed25519 签名自升级。Agent 使用独立签名域 `singplane-agent-ota-v1`，sing-box 内核使用 `singplane-ota-v1`。控制台新增按节点和服务展示的流媒体／AI 解锁矩阵，支持手动探测和默认每 6 小时一次的巡检，周期随心跳动态下发。YouTube 和 Claude 探测的判定逻辑已调优。
+- **Agent 自升级与解锁探测** · `singfleet-agent` 支持 Ed25519 签名自升级。Agent 使用独立签名域 `singfleet-agent-ota-v1`，sing-box 内核使用 `singfleet-ota-v1`。控制台新增按节点和服务展示的流媒体／AI 解锁矩阵，支持手动探测和默认每 6 小时一次的巡检，周期随心跳动态下发。YouTube 和 Claude 探测的判定逻辑已调优。
 
 ### 改进（Changed）
 
@@ -83,7 +83,7 @@
 
 ### 新增（Added）
 
-- **核心架构** · Go 控制面 `singplane-server` 将 Vue 3 双门户嵌入单个二进制，使用启用 WAL 的 SQLite 持久化。静态 musl Rust 程序 `singplane-agent` 主动同步，节点无需开放管理入站端口。Agent 通过本机 gRPC 采集 sing-box 用量并执行内核 OTA。Server 与 Agent 均发布 `linux/amd64` 和 `linux/arm64` 产物。
+- **核心架构** · Go 控制面 `singfleet-server` 将 Vue 3 双门户嵌入单个二进制，使用启用 WAL 的 SQLite 持久化。静态 musl Rust 程序 `singfleet-agent` 主动同步，节点无需开放管理入站端口。Agent 通过本机 gRPC 采集 sing-box 用量并执行内核 OTA。Server 与 Agent 均发布 `linux/amd64` 和 `linux/arm64` 产物。
 - **订阅与分流** · MRS 以全局模板为基线，成员可用 `inherit` 叠加个人规则，或用 `custom` 维护完整模板。普通订阅与 MRS 各用独立令牌，可分别轮换。Studio 支持实时脱敏预览、跨成员按区块复制，以及为支持的公开规则集改写 CDN 镜像地址。端点分别授权给标准版、进阶版和旗舰版节点池。
 - **控制面与观测** · 成员从 `/`、管理员从 `/admin` 使用 Passkey（WebAuthn/FIDO2）登录。Stealth Panel 将双门户与公开订阅主机隔离。状态页采用 DeepSeek 风格的可用性条，展示近 60 小时和 30 天的采样。流量分析支持近 24 小时、7 天和 30 天，可按成员和线路查看用量。中转与落地节点分别累计计费用量。控制台支持拖拽节点并保存顺序。
 - **安全与容灾** · 配置快照支持 gzip JSON（`.json.gz`）和 scrypt 派生密钥、AES-256-GCM 认证加密的 `.enc.json`。恢复前自动保存安全快照并保护目标机已有 Passkey。MRS 并发保存冲突返回 HTTP 409。服务端限制 YAML 解码规模与别名展开，并对会话写请求校验 Origin 或 Referer。内核 OTA 限定同源下载、禁用重定向并验证签名与摘要。CI 运行仓库脱敏检查。

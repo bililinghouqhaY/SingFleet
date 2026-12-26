@@ -76,7 +76,7 @@ interface TileLayoutItem {
   hidden?: boolean
 }
 
-const LAYOUT_STORAGE_KEY = 'singplane-dashboard-layout-v1'
+const LAYOUT_STORAGE_KEY = 'singfleet-dashboard-layout-v1'
 
 const TILE_SPECS: TileSpec[] = [
   { id: 'kpi_online_nodes', label: '在线节点', defaultSpan: 2, allowedSpans: [2, 3, 4, 6], isKpi: true },

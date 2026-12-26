@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func TestMRSLayersCRUDRealtimePropagationAndBackup(t *testing.T) {
@@ -137,7 +137,7 @@ func TestMRSLayersCRUDRealtimePropagationAndBackup(t *testing.T) {
 	}
 
 	// 4. Binding from the user endpoint (PUT /users/{id} with layer_ids) re-attaches the layer for guest.
-	c.call("PUT", fmt.Sprintf("/api/v1/admin/mrs/users/%d", id3), fmt.Sprintf(`{"enabled":true,"mode":"inherit","node_prefix":"SingPlane","layer_ids":[%d],"override":{}}`, layerID), 200)
+	c.call("PUT", fmt.Sprintf("/api/v1/admin/mrs/users/%d", id3), fmt.Sprintf(`{"enabled":true,"mode":"inherit","node_prefix":"SingFleet","layer_ids":[%d],"override":{}}`, layerID), 200)
 	if y3 := fetchSub("/mrs/" + mrs3); !strings.Contains(y3, "192.168.99.0/24") {
 		t.Fatalf("guest did not receive layer bound via user PUT")
 	}

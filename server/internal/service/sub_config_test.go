@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func TestStandardSubStudioRenderOrderingAndDisables(t *testing.T) {
@@ -63,8 +63,8 @@ func TestStandardSubStudioRenderOrderingAndDisables(t *testing.T) {
 	if err := yaml.Unmarshal(sub.YAML, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if _, hasSelf := doc.Providers["singplane_nodes"]; hasSelf {
-		t.Fatal("standard subscription must embed SingPlane nodes inline instead of emitting a self-referencing provider")
+	if _, hasSelf := doc.Providers["singfleet_nodes"]; hasSelf {
+		t.Fatal("standard subscription must embed SingFleet nodes inline instead of emitting a self-referencing provider")
 	}
 	if _, ok := doc.Providers["ext_a"]; ok {
 		t.Fatal("disabled external provider ext_a should be omitted")
@@ -93,7 +93,7 @@ func TestStandardSubStudioRenderOrderingAndDisables(t *testing.T) {
 	if len(doc.Groups) < 2 || doc.Groups[0].Name != "我的专线" || doc.Groups[1].Name != "默认" {
 		t.Fatalf("group_order was not respected: %+v", doc.Groups)
 	}
-	if !slices.Contains(doc.Rules, "DOMAIN,panel.example,SingPlane 面板专线") {
+	if !slices.Contains(doc.Rules, "DOMAIN,panel.example,SingFleet 面板专线") {
 		t.Fatalf("expected panel route in standard subscription rules: %v", doc.Rules[:min(5, len(doc.Rules))])
 	}
 
@@ -251,7 +251,7 @@ rules:
 }
 
 func TestGlobalSubConfigAutoImportFromClashTemplate(t *testing.T) {
-	const curatedTemplate = `x-singplane-curated: true
+	const curatedTemplate = `x-singfleet-curated: true
 mixed-port: 7890
 allow-lan: true
 bind-address: '*'
@@ -329,7 +329,7 @@ rules:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.BuiltinProvider.Enabled || cfg.BuiltinProvider.Name != "singplane_nodes" || cfg.BuiltinProvider.Prefix != "" {
+	if !cfg.BuiltinProvider.Enabled || cfg.BuiltinProvider.Name != "singfleet_nodes" || cfg.BuiltinProvider.Prefix != "" {
 		t.Fatalf("unexpected BuiltinProvider: %+v", cfg.BuiltinProvider)
 	}
 	if !cfg.Basic.AllowLAN || cfg.Basic.LogLevel != "info" || cfg.DNS.CacheAlgorithm != "arc" {
@@ -349,10 +349,10 @@ rules:
 		"clash_template_yaml": `dns: {enable: true, enhanced-mode: fake-ip, nameserver: [198.51.100.53]}
 proxies: []
 proxy-groups:
-  - name: SingPlane
+  - name: SingFleet
     type: select
     proxies: [DIRECT]
-rules: ['MATCH,SingPlane']`,
+rules: ['MATCH,SingFleet']`,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -399,7 +399,7 @@ func TestStandardSubCuratedGroupExpansionAndLowerTierPruning(t *testing.T) {
 	execSQL(t, d, `INSERT INTO users(id,uid,username,sub_token,proxy_uuid,hy2_password,tier,traffic_limit_bytes) VALUES
 		(2,'user-s','SilverUser','sub-silver','22222222-2222-4222-8222-222222222222','secret2','silver',200)`)
 
-	const prodTemplate = `x-singplane-curated: true
+	const prodTemplate = `x-singfleet-curated: true
 mixed-port: 7890
 allow-lan: true
 bind-address: '*'

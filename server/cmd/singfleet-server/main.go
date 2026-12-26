@@ -11,11 +11,11 @@ import (
 	"syscall"
 	"time"
 
-	"singplane/server/internal/config"
-	"singplane/server/internal/db"
-	"singplane/server/internal/handler"
-	"singplane/server/internal/service"
-	"singplane/server/internal/version"
+	"singfleet/server/internal/config"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/handler"
+	"singfleet/server/internal/service"
+	"singfleet/server/internal/version"
 )
 
 func main() {
@@ -60,7 +60,7 @@ func main() {
 		server.Shutdown(deadline)
 		close(done)
 	}()
-	log.Printf("SingPlane %s listening on %s", version.Label(), c.Listen)
+	log.Printf("SingFleet %s listening on %s", version.Label(), c.Listen)
 	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

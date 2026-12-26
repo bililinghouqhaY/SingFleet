@@ -20,7 +20,7 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func TestSubFormatAliases(t *testing.T) {
@@ -51,11 +51,11 @@ func TestBuildSubscriptionLinks(t *testing.T) {
 		if err != nil || u.Query().Get("url") != links[target] {
 			t.Fatalf("%s failed to round trip: %v", key, err)
 		}
-		if key == "singbox_import_url" && (u.Scheme != "sing-box" || u.Host != "import-remote-profile" || u.Fragment != "SingPlane") {
+		if key == "singbox_import_url" && (u.Scheme != "sing-box" || u.Host != "import-remote-profile" || u.Fragment != "SingFleet") {
 			t.Fatal(u)
 		}
 	}
-	if links["shadowrocket_import_url"] != "sub://"+base64.StdEncoding.EncodeToString([]byte(links["sub_base64_url"]))+"?remarks=SingPlane" {
+	if links["shadowrocket_import_url"] != "sub://"+base64.StdEncoding.EncodeToString([]byte(links["sub_base64_url"]))+"?remarks=SingFleet" {
 		t.Fatal(links["shadowrocket_import_url"])
 	}
 }
@@ -240,7 +240,7 @@ func TestSubFormatAccess(t *testing.T) {
 		t.Fatalf("disabling standard sub should not disable MRS: err=%v len=%d", err, len(sub.YAML))
 	}
 	// Conversely, disabling MRS must not disable standard subscriptions.
-	execSQL(t, d, "UPDATE user_sub_configs SET enabled=1 WHERE user_id=1; INSERT INTO user_mrs_configs(user_id,enabled,mode,node_prefix,config_json) VALUES(1,0,'inherit','SingPlane','{}')")
+	execSQL(t, d, "UPDATE user_sub_configs SET enabled=1 WHERE user_id=1; INSERT INTO user_mrs_configs(user_id,enabled,mode,node_prefix,config_json) VALUES(1,0,'inherit','SingFleet','{}')")
 	if _, err := service.MRSFor(ctx, d, "mrs", 0); !errors.Is(err, service.ErrSubscription) {
 		t.Fatalf("disabled MRS accepted: %v", err)
 	}

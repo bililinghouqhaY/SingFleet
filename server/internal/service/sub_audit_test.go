@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func TestExtractClientIP(t *testing.T) {

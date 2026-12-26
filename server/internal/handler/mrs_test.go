@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"singplane/server/internal/config"
-	"singplane/server/internal/handler"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/config"
+	"singfleet/server/internal/handler"
+	"singfleet/server/internal/service"
 )
 
 func TestMRSAdminAndHostRoutes(t *testing.T) {
@@ -23,7 +23,7 @@ func TestMRSAdminAndHostRoutes(t *testing.T) {
 	login(c, recovery)
 	get := func(path string) map[string]any { return jsonObject(t, c.call("GET", base+path, "", 200)) }
 	before := get("/global")
-	if before["mrs_domain"] != "" || before["panel_proxy_group"] != "SingPlane 面板专线" {
+	if before["mrs_domain"] != "" || before["panel_proxy_group"] != "SingFleet 面板专线" {
 		t.Fatal(before)
 	}
 	input := map[string]any{"config": before["config"], "mrs_domain": "mrs.example.com", "panel_domain": "panel.example.com"}
@@ -68,12 +68,12 @@ func TestMRSAdminAndHostRoutes(t *testing.T) {
 	c.call("GET", "/mrs/"+token, "", 404)
 	c.call("GET", "/sub/"+mrsToken, "", 404)
 	c.call("GET", "/?token="+mrsToken+"&format=mrs", "", 404)
-	if w := c.call("GET", "/mrs/"+mrsToken, "", 200); !strings.Contains(w.Body.String(), "singplane_nodes:") || !strings.Contains(w.Body.String(), "https://sub.example/sub/"+token) || !strings.Contains(w.Header().Get("Subscription-Userinfo"), "total=109951162777600;") {
+	if w := c.call("GET", "/mrs/"+mrsToken, "", 200); !strings.Contains(w.Body.String(), "singfleet_nodes:") || !strings.Contains(w.Body.String(), "https://sub.example/sub/"+token) || !strings.Contains(w.Header().Get("Subscription-Userinfo"), "total=109951162777600;") {
 		t.Fatal("MRS response", w.Header())
 	}
 	standard := c.call("GET", "/sub/"+token, "", 200).Body.String()
 	for _, path := range []string{"/sub/" + token + "?format=mrs", "/?token=" + token + "&format=mrs"} {
-		if w := c.call("GET", path, "", 200); w.Body.String() != standard || strings.Contains(standard, "singplane_nodes:") {
+		if w := c.call("GET", path, "", 200); w.Body.String() != standard || strings.Contains(standard, "singfleet_nodes:") {
 			t.Fatal("standard subscription changed with format query")
 		}
 	}
@@ -253,7 +253,7 @@ func TestMRSPortalStatusAndRotation(t *testing.T) {
 
 func TestMultipleConfiguredOrigins(t *testing.T) {
 	_, d, _ := setup(t)
-	t.Setenv("SINGPLANE_RP_ORIGINS", "https://panel.example, https://members.example")
+	t.Setenv("SINGFLEET_RP_ORIGINS", "https://panel.example, https://members.example")
 	app, err := handler.New(d, config.Load())
 	if err != nil {
 		t.Fatal(err)

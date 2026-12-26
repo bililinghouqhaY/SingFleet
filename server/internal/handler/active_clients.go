@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func (a *API) activeDevices(_ http.ResponseWriter, r *http.Request) (any, error) {

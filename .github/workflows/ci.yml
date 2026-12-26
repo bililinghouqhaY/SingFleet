@@ -15,7 +15,7 @@ jobs:
         run: sh scripts/check-sanitization.sh --check-version
       - name: Scan filenames and file contents
         env:
-          PRIVATE_PATTERNS: ${{ secrets.SINGPLANE_SANITIZE_PATTERNS }}
+          PRIVATE_PATTERNS: ${{ secrets.SINGFLEET_SANITIZE_PATTERNS }}
         run: sh scripts/check-sanitization.sh --denylist <(printf '%s\n' "$PRIVATE_PATTERNS")
         shell: bash
       - name: Check shell syntax

@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 var uaSecretPattern = regexp.MustCompile(`(?i)(/(?:sub|mrs)/[^\s?#]+|[?&]token=[^\s&]+)`)

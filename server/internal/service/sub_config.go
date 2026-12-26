@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 func DefaultGlobalSubConfig() MRSConfig {
@@ -34,7 +34,7 @@ func subConfigFromClashTemplate(tpl string, settings map[string]string) (MRSConf
 		c.Basic.IPv6 = true
 		c.DNS.IPv6 = true
 	}
-	curated, _ := rawDoc["x-singplane-curated"].(bool)
+	curated, _ := rawDoc["x-singfleet-curated"].(bool)
 	if !curated {
 		groupNames := make(map[string]bool, len(c.ProxyGroups))
 		for _, g := range c.ProxyGroups {
@@ -359,7 +359,7 @@ func (snap subSnapshot) render(req MRSPreviewRequest, redact bool) (MRSPreview, 
 		inlineProxies, inlineNames = buildUserEndpointProxies(snap.userRow, snap.endpoints, prefix, redact)
 	}
 
-	// Standard subscriptions embed SingPlane nodes inline into `proxies:` instead of
+	// Standard subscriptions embed SingFleet nodes inline into `proxies:` instead of
 	// creating a self-referencing remote `proxy-providers` entry.
 	renderCfg := c
 	builtinProviderName := renderCfg.BuiltinProvider.Name

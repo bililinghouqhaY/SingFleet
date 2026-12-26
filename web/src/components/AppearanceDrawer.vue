@@ -280,7 +280,7 @@ onBeforeUnmount(() => {
                 <input
                   v-model="draft.ui_site_name"
                   :maxlength="MAX_SITE_NAME_LEN"
-                  placeholder="SingPlane"
+                  placeholder="SingFleet"
                   autocomplete="off"
                 />
               </label>

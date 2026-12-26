@@ -236,14 +236,14 @@ pub fn rollback_trial(
     );
     let dir = parent(target_exe);
     let mut restored = tempfile::Builder::new()
-        .prefix(".singplane-agent.rollback.")
+        .prefix(".singfleet-agent.rollback.")
         .tempfile_in(dir)?;
     io::copy(&mut File::open(&trial.backup_path)?, restored.as_file_mut())?;
     restored.as_file().set_permissions(backup_meta.permissions())?;
     restored.as_file().sync_all()?;
     restored
         .persist(target_exe)
-        .context("atomically restore singplane-agent from backup")?;
+        .context("atomically restore singfleet-agent from backup")?;
     sync_parent(target_exe)?;
 
     let rejected = RejectedOta {
@@ -319,12 +319,12 @@ pub async fn probe_binary_version(path: &Path) -> Result<String> {
     let mut cmd = Command::new(path);
     cmd.arg("--version");
     // run bounds both subprocess lifetime and captured output.
-    let stdout = run(cmd, "singplane-agent --version").await?;
+    let stdout = run(cmd, "singfleet-agent --version").await?;
     let output = std::str::from_utf8(&stdout)?.trim_end_matches(['\r', '\n']);
     let version = output
-        .strip_prefix("singplane-agent ")
+        .strip_prefix("singfleet-agent ")
         .context("unexpected agent version output")?;
-    Version::parse(version).context("invalid singplane-agent version output")?;
+    Version::parse(version).context("invalid singfleet-agent version output")?;
     Ok(version.to_owned())
 }
 
@@ -456,7 +456,7 @@ pub async fn stage_and_swap_with_trial(
         };
         write_json_atomic(&dir_state.join(OTA_TRIAL_FILE), &trial)?;
     }
-    if let Err(e) = fs::rename(staged_bytes_path, target_exe).context("replace singplane-agent") {
+    if let Err(e) = fs::rename(staged_bytes_path, target_exe).context("replace singfleet-agent") {
         if let Some(dir_state) = state_dir {
             let _ = clear_trial(dir_state);
         }
@@ -466,7 +466,7 @@ pub async fn stage_and_swap_with_trial(
     if let Err(e) = directory.sync_all() {
         // The swap is already visible. The caller must still restart the agent.
         eprintln!(
-            "singplane-agent was replaced, but syncing its installation directory failed: {e}"
+            "singfleet-agent was replaced, but syncing its installation directory failed: {e}"
         );
     }
     Ok(backup_path)
@@ -497,7 +497,7 @@ impl AgentUpdater {
             .and_then(decode_fixed)
             .context("missing or malformed agent signature")?;
         let message = format!(
-            "singplane-agent-ota-v1\n{}\n{}\n{}\n",
+            "singfleet-agent-ota-v1\n{}\n{}\n{}\n",
             release_arch(),
             update.version,
             update.sha256
@@ -544,13 +544,13 @@ impl AgentUpdater {
         let mut response = panel
             .download(&update.url)
             .await
-            .context("download singplane-agent")?;
+            .context("download singfleet-agent")?;
         ensure!(
             response.content_length().unwrap_or(0) <= MAX_AGENT_BYTES,
             "agent download exceeds 64 MiB"
         );
         let mut file = tempfile::Builder::new()
-            .prefix(".singplane-agent.ota.")
+            .prefix(".singfleet-agent.ota.")
             .tempfile_in(parent(current_exe))?;
         let mut remaining = MAX_AGENT_BYTES;
         while let Some(chunk) = response.chunk().await? {
@@ -613,7 +613,7 @@ mod tests {
             sha256: format!("{:x}", base16ct::HexDisplay(&Sha256::digest(bytes))),
             signature: None,
         };
-        update.signature = Some(sign(&update, "singplane-agent-ota-v1"));
+        update.signature = Some(sign(&update, "singfleet-agent-ota-v1"));
         update
     }
 
@@ -634,7 +634,7 @@ mod tests {
         }
         let cfg = config();
         for sig in [
-            Some(sign(&update, "singplane-ota-v1")),
+            Some(sign(&update, "singfleet-ota-v1")),
             None,
             Some("".into()),
             Some("bad".into()),
@@ -643,7 +643,7 @@ mod tests {
             update.signature = sig;
             assert!(updater.verify_signature(&update, &cfg).is_err());
         }
-        update.signature = Some(sign(&update, "singplane-agent-ota-v1"));
+        update.signature = Some(sign(&update, "singfleet-agent-ota-v1"));
         update.sha256 = "00".repeat(32);
         assert!(updater.verify_signature(&update, &cfg).is_err());
         let malformed: AgentUpdate = serde_json::from_value(json!({"signature":17})).unwrap();
@@ -672,9 +672,9 @@ mod tests {
     async fn probe_and_atomic_swap_preserve_previous_executable() -> Result<()> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let dir = tempfile::tempdir()?;
-        let target = dir.path().join("singplane-agent");
+        let target = dir.path().join("singfleet-agent");
         let staged = dir.path().join("staged");
-        let bytes = binary("singplane-agent 9.0.0");
+        let bytes = binary("singfleet-agent 9.0.0");
         fs::write(&target, b"old agent")?;
         fs::set_permissions(&target, fs::Permissions::from_mode(0o751))?;
         let old = File::open(&target)?;
@@ -682,7 +682,7 @@ mod tests {
         let candidate_inode = fs::metadata(&staged)?.ino();
         let backup =
             stage_and_swap(&target, &staged, "9.0.0", &offer(bytes.as_bytes()).sha256).await?;
-        assert_eq!(backup, dir.path().join("singplane-agent.bak"));
+        assert_eq!(backup, dir.path().join("singfleet-agent.bak"));
         assert_eq!(fs::read(&backup)?, b"old agent");
         assert_eq!(fs::metadata(&backup)?.mode() & 0o777, 0o751);
         assert_eq!(fs::metadata(&target)?.mode() & 0o777, 0o755);
@@ -699,14 +699,14 @@ mod tests {
     {
         use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir()?;
-        let target = dir.path().join("singplane-agent");
+        let target = dir.path().join("singfleet-agent");
         let staged = dir.path().join("stage");
         let linked = dir.path().join("linked-agent");
-        let backup = dir.path().join("singplane-agent.bak");
+        let backup = dir.path().join("singfleet-agent.bak");
         fs::write(&target, "original")?;
         fs::write(&backup, "previous")?;
         symlink(&target, &linked)?;
-        let bytes = binary("singplane-agent 9.0.0");
+        let bytes = binary("singfleet-agent 9.0.0");
         fs::write(&staged, &bytes)?;
         let hash = offer(bytes.as_bytes()).sha256;
         assert!(stage_and_swap(&linked, &staged, "9.0.0", &hash)
@@ -723,9 +723,9 @@ mod tests {
             .is_err());
         for output in [
             "sing-box 9.0.0",
-            "singplane-agent bad",
-            "singplane-agent 9.0.1",
-            "singplane-agent 9.0.0 extra",
+            "singfleet-agent bad",
+            "singfleet-agent 9.0.1",
+            "singfleet-agent 9.0.0 extra",
         ] {
             let bytes = binary(output);
             fs::write(&staged, &bytes)?;
@@ -749,16 +749,16 @@ mod tests {
             net::TcpListener,
         };
         let dir = tempfile::tempdir()?;
-        let target = dir.path().join("singplane-agent");
+        let target = dir.path().join("singfleet-agent");
         fs::write(&target, "installed agent")?;
         let mut cfg = config();
         cfg.singbox_bin = dir.path().join("sing-box");
         fs::write(&cfg.singbox_bin, "installed core")?;
         let socket = TcpListener::bind(("127.0.0.1", 0)).await?;
         cfg.panel_url = format!("http://{}", socket.local_addr()?).parse()?;
-        let bytes = binary("singplane-agent 9.0.0");
+        let bytes = binary("singfleet-agent 9.0.0");
         let mut update = offer(bytes.as_bytes());
-        update.url = cfg.panel_url.join("downloads/singplane-agent")?.to_string();
+        update.url = cfg.panel_url.join("downloads/singfleet-agent")?.to_string();
         let panel = Panel::new(&cfg)?;
         let mut store = Store::open(dir.path())?;
         let mut updater = AgentUpdater::new();
@@ -814,10 +814,10 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let state_dir = dir.path().join("state");
         fs::create_dir_all(&state_dir)?;
-        let target = dir.path().join("singplane-agent");
+        let target = dir.path().join("singfleet-agent");
         let staged = dir.path().join("staged");
-        let old_bytes = binary("singplane-agent 1.3.0");
-        let new_bytes = binary("singplane-agent 9.0.0");
+        let old_bytes = binary("singfleet-agent 1.3.0");
+        let new_bytes = binary("singfleet-agent 9.0.0");
         fs::write(&target, &old_bytes)?;
         fs::write(&staged, &new_bytes)?;
         let new_hash = offer(new_bytes.as_bytes()).sha256;
@@ -855,10 +855,10 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let state_dir = dir.path().join("state");
         fs::create_dir_all(&state_dir)?;
-        let target = dir.path().join("singplane-agent");
+        let target = dir.path().join("singfleet-agent");
         let staged = dir.path().join("staged");
-        let old_bytes = binary("singplane-agent 1.3.0");
-        let new_bytes = binary("singplane-agent 9.0.0");
+        let old_bytes = binary("singfleet-agent 1.3.0");
+        let new_bytes = binary("singfleet-agent 9.0.0");
         fs::write(&target, &old_bytes)?;
         fs::write(&staged, &new_bytes)?;
         let update = offer(new_bytes.as_bytes());
@@ -920,10 +920,10 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let state_dir = dir.path().join("state");
         fs::create_dir_all(&state_dir)?;
-        let target = dir.path().join("singplane-agent");
+        let target = dir.path().join("singfleet-agent");
         let staged = dir.path().join("staged");
-        let old_bytes = binary("singplane-agent 1.3.0");
-        let new_bytes = binary("singplane-agent 9.0.0");
+        let old_bytes = binary("singfleet-agent 1.3.0");
+        let new_bytes = binary("singfleet-agent 9.0.0");
         fs::write(&target, &old_bytes)?;
         fs::write(&staged, &new_bytes)?;
         let new_hash = offer(new_bytes.as_bytes()).sha256;

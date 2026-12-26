@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 var domainName = regexp.MustCompile(`(?i)^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
@@ -534,6 +534,6 @@ func MRSFor(ctx context.Context, d *sql.DB, token string, now int64) (Subscripti
 		return result, fmt.Errorf("render MRS: %w", err)
 	}
 	result.YAML = []byte(doc.YAML)
-	result.Headers = subscriptionHeaders("SingPlane-MRS-"+u.Tier, u.Upload, u.Download, u.Limit, u.Expiry)
+	result.Headers = subscriptionHeaders("SingFleet-MRS-"+u.Tier, u.Upload, u.Download, u.Limit, u.Expiry)
 	return result, nil
 }

@@ -17,8 +17,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"singplane/server/internal/db"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/service"
 	"slices"
 	"strings"
 	"unicode"
@@ -305,8 +305,8 @@ func (a *API) save(r *http.Request, table string, s resource, create bool) (any,
 			if !ok || !validAgentComponent(raw) {
 				return nil, bad("inbound_tag must be non-empty and cannot contain '#', '>', or control characters")
 			}
-			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "singplane-relay-") {
-				return nil, bad("inbound_tag cannot use reserved singplane-relay- prefix")
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "singfleet-relay-") {
+				return nil, bad("inbound_tag cannot use reserved singfleet-relay- prefix")
 			}
 		case "rate_multiplier":
 			n, ok := v.(json.Number)
@@ -885,7 +885,7 @@ func (a *API) install(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		subDomain = base.Host
 	}
-	script := os.Getenv("SINGPLANE_INSTALL_SCRIPT_URL")
+	script := os.Getenv("SINGFLEET_INSTALL_SCRIPT_URL")
 	if script == "" {
 		script = "https://" + subDomain + "/install-agent.sh"
 	}
@@ -894,7 +894,7 @@ func (a *API) install(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, bad("installer URL must use HTTPS on the configured subscription origin")
 	}
 	command := `(umask 077 && tmp=$(mktemp) && trap 'rm -f -- "$tmp"' EXIT && status=$(curl --disable --globoff --proto '=https' -fsS -o "$tmp" -w '%{http_code}' -- ` + shellQuote(script) +
-		`) && [ "$status" = 200 ] && SINGPLANE_NODE_TOKEN=` + shellQuote(token) + ` sh "$tmp" --panel-url ` + shellQuote(panel) + " --node-code " + shellQuote(code)
+		`) && [ "$status" = 200 ] && SINGFLEET_NODE_TOKEN=` + shellQuote(token) + ` sh "$tmp" --panel-url ` + shellQuote(panel) + " --node-code " + shellQuote(code)
 	if realm := r.URL.Query().Get("with_realm"); realm == "1" || realm == "true" {
 		command += " --with-realm"
 	}

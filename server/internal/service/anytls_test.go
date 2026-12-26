@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 // This is intentionally independent of the current bootstrap schema. The traffic

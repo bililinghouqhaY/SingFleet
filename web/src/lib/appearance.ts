@@ -52,14 +52,14 @@ export interface IconPreset {
   svgPaths: string
 }
 
-export const STORAGE_KEY = 'singplane-appearance-v1'
+export const STORAGE_KEY = 'singfleet-appearance-v1'
 export const MAX_SITE_NAME_LEN = 32
 export const MAX_SITE_SUBTITLE_LEN = 40
 export const MAX_ICON_DATA_URL_BYTES = 65536
 const PREFERRED_ICON_MAX_BYTES = 49152
 
 export const DEFAULT_APPEARANCE: AppearanceConfig = {
-  ui_site_name: 'SingPlane',
+  ui_site_name: 'SingFleet',
   ui_site_subtitle: '网络控制台',
   ui_theme_accent: 'lavender',
   ui_site_icon: 'layers',

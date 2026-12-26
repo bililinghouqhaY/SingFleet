@@ -3,7 +3,7 @@ package handler
 import (
 	"net/http"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 func (a *API) reorderEndpoints(_ http.ResponseWriter, r *http.Request) (any, error) {

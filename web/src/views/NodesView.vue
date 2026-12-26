@@ -418,7 +418,7 @@ function submitForceRetire() {
     closeForceRetire()
     retireBanner.value = ''
     await load()
-  }, '节点已强制退役并删除，请确保宿主机已手动停止 singplane-agent / sing-box')
+  }, '节点已强制退役并删除，请确保宿主机已手动停止 singfleet-agent / sing-box')
 }
 function cancelRetire(n: PhysicalNode) {
   run(async () => {
@@ -755,7 +755,7 @@ function cancelRetire(n: PhysicalNode) {
     :title="install.node.code.toUpperCase() + ' · 一键安装命令'"
     :busy="busy"
     @close="installLifetime.invalidate"
-    ><p class="help-box">支持全新 Debian / Ubuntu / Alpine 裸机：复制到新机 SSH 终端执行，将自动安装精简版 sing-box 服务与 singplane-agent，5 秒内自动同步你在面板配置的所有端口与用户。</p>
+    ><p class="help-box">支持全新 Debian / Ubuntu / Alpine 裸机：复制到新机 SSH 终端执行，将自动安装精简版 sing-box 服务与 singfleet-agent，5 秒内自动同步你在面板配置的所有端口与用户。</p>
     <label class="check-row">
       <input v-model="withRealm" type="checkbox" :disabled="busy" @change="toggleRealm" />
       同时安装 Realm 中转组件（<code>--with-realm</code>）
@@ -787,12 +787,12 @@ function cancelRetire(n: PhysicalNode) {
         <CircleAlert :size="18" aria-hidden="true" />
         <div>
           <strong>该节点尚未确认清空本地代理配置</strong>
-          <p>强制退役将立即永久删除控制端中的节点记录，此后节点即使恢复联网也无法再自动拉取空配置。您必须在宿主机上手动停止并禁用 <code>singplane-agent</code> 与 <code>sing-box</code> 服务，避免旧配置与用户凭据继续生效。</p>
+          <p>强制退役将立即永久删除控制端中的节点记录，此后节点即使恢复联网也无法再自动拉取空配置。您必须在宿主机上手动停止并禁用 <code>singfleet-agent</code> 与 <code>sing-box</code> 服务，避免旧配置与用户凭据继续生效。</p>
         </div>
       </div>
       <label class="check-row">
         <input v-model="forceRetireConfirmed" type="checkbox" :disabled="busy" />
-        我已知晓风险，并确认宿主机已停机或将手动停止 <code>singplane-agent</code> / <code>sing-box</code>
+        我已知晓风险，并确认宿主机已停机或将手动停止 <code>singfleet-agent</code> / <code>sing-box</code>
       </label>
       <footer class="form-actions">
         <button class="btn" type="button" :disabled="busy" @click="closeForceRetire">取消</button>

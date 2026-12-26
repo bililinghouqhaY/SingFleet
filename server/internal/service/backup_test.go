@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"singplane/server/internal/db"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/service"
 )
 
 func TestBackupManagedRelayAndLegacyDefaults(t *testing.T) {

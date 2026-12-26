@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 // All requests include the current (possibly incomplete) hour. Wider buckets

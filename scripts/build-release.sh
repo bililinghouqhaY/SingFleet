@@ -83,7 +83,7 @@ export SOURCE_DATE_EPOCH=$epoch
 exec 9< "$repo/server/webdist"
 flock -n 9 || die "Another release build is staging the embedded frontend"
 mkdir -p -- "$(dirname -- "$out")"
-work=$(mktemp -d -- "$(dirname -- "$out")/.singplane-build.XXXXXXXX")
+work=$(mktemp -d -- "$(dirname -- "$out")/.singfleet-build.XXXXXXXX")
 saved=
 cleanup() {
     local result=$?
@@ -118,7 +118,7 @@ if [[ -e $out ]]; then
                 [[ -f $entry && ! -L $entry ]] || die "Unexpected entry in release directory: $entry"
                 case ${entry#./} in
                     SHA256SUMS) continue ;;
-                    singplane-{agent,server}-linux-{amd64,arm64}|sing-box-v1.14.3-linux-{amd64,arm64}|install-{server,agent}.sh|RELEASE_NOTES.md) ;;
+                    singfleet-{agent,server}-linux-{amd64,arm64}|sing-box-v1.14.3-linux-{amd64,arm64}|install-{server,agent}.sh|RELEASE_NOTES.md) ;;
                     *) die "Unexpected file in release directory: $entry" ;;
                 esac
                 grep -Eq "^[a-f0-9]{64}  $(printf '%s' "${entry#./}" | sed 's/[.]/\\./g')$" SHA256SUMS ||
@@ -183,12 +183,12 @@ if $build_core; then
     [[ $(git -C "$work/sing-box" rev-parse HEAD) == 7054cac5124465ffdb145870d7c01885566711b1 ]] ||
         die "Unexpected sing-box v1.14.3 commit"
 fi
-ldpkg=singplane/server/internal/version
+ldpkg=singfleet/server/internal/version
 ldflags="-s -w -X $ldpkg.Version=$version -X $ldpkg.Commit=$commit -X $ldpkg.Date=$date_utc"
 for arch in "${targets[@]}"; do
-    bin=$assets/singplane-server-linux-$arch
+    bin=$assets/singfleet-server-linux-$arch
     (cd "$repo/server" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -mod=readonly -trimpath \
-        -buildvcs=false -ldflags "$ldflags" -o "$bin" ./cmd/singplane-server)
+        -buildvcs=false -ldflags "$ldflags" -o "$bin" ./cmd/singfleet-server)
     check_static "$bin"
     if $build_agent; then
         case $arch in amd64) cpu=x86_64 ;; arm64) cpu=aarch64 ;; esac
@@ -212,9 +212,9 @@ for arch in "${targets[@]}"; do
             done
             export CARGO_ENCODED_RUSTFLAGS
             cargo "$cargo_cmd" --locked --release --target "$target" --target-dir "$target_dir"
-            install -m755 "$target_dir/$target/release/singplane-agent" "$assets/singplane-agent-linux-$arch"
+            install -m755 "$target_dir/$target/release/singfleet-agent" "$assets/singfleet-agent-linux-$arch"
         )
-        check_static "$assets/singplane-agent-linux-$arch"
+        check_static "$assets/singfleet-agent-linux-$arch"
     fi
     if $build_core; then
         bin=$assets/sing-box-v1.14.3-linux-$arch

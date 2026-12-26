@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 const SecurityDefenseSchemaSQL = `

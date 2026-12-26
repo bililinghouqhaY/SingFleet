@@ -15,8 +15,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
-	"singplane/server/internal/db"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/service"
 )
 
 func TestRealityShortIDMigrationAndHelpers(t *testing.T) {

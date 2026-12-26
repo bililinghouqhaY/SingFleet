@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"singplane/server/internal/config"
-	"singplane/server/internal/handler"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/config"
+	"singfleet/server/internal/handler"
+	"singfleet/server/internal/service"
 	"strings"
 	"testing"
 )
@@ -23,7 +23,7 @@ func TestStandardPanelAndUnlimitedQuota(t *testing.T) {
 	execSQL(t, d, "UPDATE endpoints SET name='Edge-1 Frankfurt' WHERE id=1")
 	for k, v := range map[string]string{"panel_domain": "panel.example", "sub_domain": "sub.example", "sub_enable_fakeip": "false", "mrs_domain": "",
 		"clash_template_yaml": `dns: {enable: false, fake-ip-filter-mode: rule, fake-ip-filter: ['MATCH,real-ip','DOMAIN,panel.example,fake-ip']}
-proxy-groups: [{name: SingPlane 面板专线,type: select}, {name: Main,type: select}]
+proxy-groups: [{name: SingFleet 面板专线,type: select}, {name: Main,type: select}]
 rules: ['DOMAIN,sub.example,DIRECT','DOMAIN,mrs.example.com,DIRECT','MATCH,Main']`} {
 		execSQL(t, d, "UPDATE system_settings SET value=? WHERE key=?", v, k)
 	}
@@ -58,10 +58,10 @@ rules: ['DOMAIN,sub.example,DIRECT','DOMAIN,mrs.example.com,DIRECT','MATCH,Main'
 		if err = yaml.Unmarshal(result.YAML, &doc); err != nil {
 			t.Fatal(err)
 		}
-		if len(doc.Groups) != 2 || doc.Groups[1].Name != "SingPlane 面板专线" || !doc.Groups[1].Hidden || doc.Groups[1].Type != "fallback" || !reflect.DeepEqual(doc.Groups[1].Proxies, test.want) {
+		if len(doc.Groups) != 2 || doc.Groups[1].Name != "SingFleet 面板专线" || !doc.Groups[1].Hidden || doc.Groups[1].Type != "fallback" || !reflect.DeepEqual(doc.Groups[1].Proxies, test.want) {
 			t.Fatal(doc.Groups)
 		}
-		if !doc.DNS.Enable || doc.DNS.Enhanced != "fake-ip" || !reflect.DeepEqual(doc.Rules, []string{"DOMAIN,panel.example,SingPlane 面板专线", "DOMAIN,sub.example,DIRECT", "MATCH,Main"}) || !reflect.DeepEqual(doc.DNS.Filter, []string{"DOMAIN,panel.example,fake-ip", "MATCH,real-ip"}) {
+		if !doc.DNS.Enable || doc.DNS.Enhanced != "fake-ip" || !reflect.DeepEqual(doc.Rules, []string{"DOMAIN,panel.example,SingFleet 面板专线", "DOMAIN,sub.example,DIRECT", "MATCH,Main"}) || !reflect.DeepEqual(doc.DNS.Filter, []string{"DOMAIN,panel.example,fake-ip", "MATCH,real-ip"}) {
 			t.Fatal(doc)
 		}
 	}
@@ -96,7 +96,7 @@ rules: ['MATCH,Main']
 	if primary.Code != 200 || legacy.Code != 200 || primary.Body.String() != legacy.Body.String() {
 		t.Fatalf("routes %d/%d: %s", primary.Code, legacy.Code, primary.Body)
 	}
-	for k, want := range map[string]string{"Content-Type": "text/yaml; charset=utf-8", "Cache-Control": "no-store, no-cache, must-revalidate", "Profile-Update-Interval": "12", "Subscription-Userinfo": "upload=3; download=7; total=200; expire=0", "Content-Disposition": "attachment; filename*=UTF-8''SingPlane-gold.yaml"} {
+	for k, want := range map[string]string{"Content-Type": "text/yaml; charset=utf-8", "Cache-Control": "no-store, no-cache, must-revalidate", "Profile-Update-Interval": "12", "Subscription-Userinfo": "upload=3; download=7; total=200; expire=0", "Content-Disposition": "attachment; filename*=UTF-8''SingFleet-gold.yaml"} {
 		if primary.Header().Get(k) != want {
 			t.Error(k, primary.Header().Get(k))
 		}

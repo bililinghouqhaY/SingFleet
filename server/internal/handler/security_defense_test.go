@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func TestSecurityDefenseAdminHandlers(t *testing.T) {

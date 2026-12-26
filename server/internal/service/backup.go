@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 var mrsBackupKeys = []string{"mrs_global_config", "panel_domain", "sub_domain", "panel_proxy_group", "panel_node_filter", "panel_group_hidden", "mrs_global_updated_at"}

@@ -1,6 +1,6 @@
-# SingPlane 系统架构
+# SingFleet 系统架构
 
-SingPlane 将管理状态集中在一个 Go 进程和一个 SQLite 数据库中。成员客户端通过 HTTPS 获取订阅，节点 Agent 主动同步配置和用量，代理流量由相应节点上的 sing-box 处理。
+SingFleet 将管理状态集中在一个 Go 进程和一个 SQLite 数据库中。成员客户端通过 HTTPS 获取订阅，节点 Agent 主动同步配置和用量，代理流量由相应节点上的 sing-box 处理。
 
 ![私有面板与公开订阅入口连接控制面，Rust Agent 主动同步并读取本地 sing-box 统计](assets/architecture-zh.png)
 
@@ -8,7 +8,7 @@ SingPlane 将管理状态集中在一个 Go 进程和一个 SQLite 数据库中�
 
 | 组件 | 输入与输出 | 实现入口 |
 | --- | --- | --- |
-| **控制面** | chi 路由处理 WebAuthn、资源管理、节点同步和订阅请求。服务层计算期望配置、累计流量、渲染 Mihomo YAML 并调度快照与可用性采样。 | [进程启动](../server/cmd/singplane-server/main.go) · [路由注册](../server/internal/handler/api.go) · [业务服务](../server/internal/service/) |
+| **控制面** | chi 路由处理 WebAuthn、资源管理、节点同步和订阅请求。服务层计算期望配置、累计流量、渲染 Mihomo YAML 并调度快照与可用性采样。 | [进程启动](../server/cmd/singfleet-server/main.go) · [路由注册](../server/internal/handler/api.go) · [业务服务](../server/internal/service/) |
 | **节点 Agent** | Rust 静态 musl 二进制。读取本机 sing-box 的 gRPC 计数器，持久化待确认的流量批次，通过 HTTPS 上报并拉取变更。节点本地执行配置检查和内核升级。 | [主循环](../agent/src/main.rs) · [同步客户端](../agent/src/client.rs) · [统计协议](../proto/v2ray_stats.proto) |
 | **双门户** | 同一个 Vue 3 入口按路径切换成员门户和管理控制台。构建结果由 Go 的 `embed.FS` 提供，两种身份分别建立认证会话。 | [Vue 应用](../web/src/App.vue) · [页面](../web/src/views/) · [资源嵌入](../server/webdist/embed.go) |
 
@@ -109,7 +109,7 @@ erDiagram
 - **限流与自动封禁** · `rateLimitIP` 用 IPv6 `/64` 作为限流桶键。`clientIP` 提供可解析的源地址，安全服务据此生成脱敏事件，并在暴力破解达到阈值时封禁该前缀。入口层的 Nginx 通过 `limit_req_status 429;` 对超限的订阅请求返回 HTTP 429。
 - **会话与写操作** · HTTPS 使用 `__Host-` 前缀 Cookie，并启用 `HttpOnly`、`Secure` 和 `SameSite=Strict`。携带会话的写请求校验 Origin 或 Referer。MRS 编辑传入 `expected_updated_at`，版本冲突返回 HTTP 409。
 - **输入与预览** · 服务端对请求体和 YAML 展开预算设限。MRS 预览复用发布渲染逻辑，遮盖 provider URL、令牌和已识别的代理密钥字段。[YAML 处理](../server/internal/service/mrs_yaml.go)
-- **安装与升级** · Agent 校验更新地址与面板同源，HTTP 客户端禁用重定向。OTA 使用 SHA-256 和预置公钥验证 Ed25519 签名。Agent 自升级使用签名域 `singplane-agent-ota-v1`，内核升级使用 `singplane-ota-v1`。gRPC 统计服务限制在本地回环接口。[内核 OTA 校验](../agent/src/ota.rs) · [内核管理](../agent/src/singbox.rs)
+- **安装与升级** · Agent 校验更新地址与面板同源，HTTP 客户端禁用重定向。OTA 使用 SHA-256 和预置公钥验证 Ed25519 签名。Agent 自升级使用签名域 `singfleet-agent-ota-v1`，内核升级使用 `singfleet-ota-v1`。gRPC 统计服务限制在本地回环接口。[内核 OTA 校验](../agent/src/ota.rs) · [内核管理](../agent/src/singbox.rs)
 - **日志与密钥** · 公开入口关闭访问日志，初始恢复凭据存入私有文件。生产代理或监控采集器应过滤订阅路径、Cookie、Authorization 和带节点令牌的安装命令。
 
 [返回项目首页](../README.md) · [阅读 MRS 订阅指南](MRS_GUIDE.md) · [部署与运维](DEPLOYMENT.md) · [发行流程](RELEASE_PROCESS.md)

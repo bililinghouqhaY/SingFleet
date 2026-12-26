@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 	"strings"
 	"testing"
 )

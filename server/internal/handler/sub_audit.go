@@ -5,7 +5,7 @@ import (
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func subAuditHours(r *http.Request) (int, error) {

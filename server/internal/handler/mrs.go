@@ -10,8 +10,8 @@ import (
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
-	"singplane/server/internal/db"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/service"
 )
 
 func (a *API) mrsRoutes(r chi.Router) {
@@ -166,7 +166,7 @@ func (a *API) previewMRS(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 func (a *API) mrsUserRecords(r *http.Request, single bool) ([]db.Record, error) {
 	stmt := `SELECT u.id AS user_id,u.uid,u.username,u.tier,u.status,
- COALESCE(m.enabled,1) AS enabled,COALESCE(m.mode,'inherit') AS mode,COALESCE(m.node_prefix,'SingPlane') AS node_prefix,
+ COALESCE(m.enabled,1) AS enabled,COALESCE(m.mode,'inherit') AS mode,COALESCE(m.node_prefix,'SingFleet') AS node_prefix,
  COALESCE(m.config_json,'{}') AS config_json,COALESCE(m.updated_at,0) AS updated_at`
 	if single {
 		stmt += `, u.sub_token, u.mrs_token,

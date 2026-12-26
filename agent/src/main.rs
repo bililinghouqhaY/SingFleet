@@ -86,18 +86,18 @@ async fn maybe_recover_core(
     let WatchdogAction::Recover { reason } = watchdog.evaluate(now, health) else {
         return;
     };
-    eprintln!("singplane-agent: {reason}; attempting sing-box self-recovery");
+    eprintln!("singfleet-agent: {reason}; attempting sing-box self-recovery");
     match singbox::recover_core(config).await {
         Ok(()) => {
             watchdog.record_success(now);
             activity.set_path(singbox::installed_log_path(config));
             poll_error.clear();
-            eprintln!("singplane-agent: auto-healed sing-box ({reason})");
+            eprintln!("singfleet-agent: auto-healed sing-box ({reason})");
         }
         Err(err) => {
             watchdog.record_failure(now);
             let msg = format!("auto-heal sing-box ({reason}): {err:#}");
-            eprintln!("singplane-agent: {msg}");
+            eprintln!("singfleet-agent: {msg}");
             if !poll_error.is_empty() {
                 poll_error.push('\n');
             }
@@ -277,13 +277,13 @@ async fn cycle_with(
                         match agent_ota::rollback_trial(&config.state_dir, &exe, &trial, &reason) {
                             Ok(restored) => {
                                 eprintln!(
-                                    "singplane-agent OTA rollback triggered ({reason}); restarting {}",
+                                    "singfleet-agent OTA rollback triggered ({reason}); restarting {}",
                                     restored.display()
                                 );
                                 return Ok(CycleOutcome::RestartAgent(restored));
                             }
                             Err(rb_err) => {
-                                eprintln!("singplane-agent OTA rollback failed: {rb_err:#}");
+                                eprintln!("singfleet-agent OTA rollback failed: {rb_err:#}");
                             }
                         }
                     }
@@ -294,7 +294,7 @@ async fn cycle_with(
         if let Err(err) =
             agent_ota::record_trial_sync_success(&config.state_dir, env!("CARGO_PKG_VERSION"))
         {
-            eprintln!("singplane-agent failed to clear OTA trial state: {err:#}");
+            eprintln!("singfleet-agent failed to clear OTA trial state: {err:#}");
         }
         *policy_synced = true;
         if response.probe_requested_at > *probe_requested_at {
@@ -356,7 +356,7 @@ async fn cycle_with(
                     Ok(true) => return Ok(CycleOutcome::RestartAgent(exe)),
                     Ok(false) => (),
                     Err(e) => {
-                        eprintln!("singplane-agent self-OTA failed: {e:#}");
+                        eprintln!("singfleet-agent self-OTA failed: {e:#}");
                         let _ = store.set_text("last_error", &format!("agent OTA: {e:#}"));
                     }
                 }
@@ -382,21 +382,21 @@ fn exec_restart_agent(exe: &std::path::Path) -> Result<()> {
             .args(std::env::args_os().skip(1))
             .exec();
         anyhow::bail!(
-            "singplane-agent exec restart {} failed: {err}",
+            "singfleet-agent exec restart {} failed: {err}",
             exe.display()
         );
     }
     #[cfg(not(unix))]
     {
         let _ = exe;
-        anyhow::bail!("singplane-agent updated; exiting nonzero for supervisor restart");
+        anyhow::bail!("singfleet-agent updated; exiting nonzero for supervisor restart");
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     if version_requested(std::env::args_os().skip(1)) {
-        println!("singplane-agent {}", env!("CARGO_PKG_VERSION"));
+        println!("singfleet-agent {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let config = Config::load()?;
@@ -407,14 +407,14 @@ async fn main() -> Result<()> {
             let exe = std::env::current_exe()?;
             let restored = agent_ota::rollback_trial(&config.state_dir, &exe, &trial, &reason)?;
             eprintln!(
-                "singplane-agent OTA boot rollback triggered ({reason}); restarting {}",
+                "singfleet-agent OTA boot rollback triggered ({reason}); restarting {}",
                 restored.display()
             );
             return exec_restart_agent(&restored);
         }
         Ok(agent_ota::TrialAction::None) => (),
         Err(err) => {
-            eprintln!("singplane-agent failed to evaluate OTA trial boot state: {err:#}");
+            eprintln!("singfleet-agent failed to evaluate OTA trial boot state: {err:#}");
         }
     }
     let mut store = Store::open(&config.state_dir)?;
@@ -467,7 +467,7 @@ async fn main() -> Result<()> {
                 return exec_restart_agent(&exe);
             }
             Err(error) => {
-                eprintln!("singplane-agent: {error:#}");
+                eprintln!("singfleet-agent: {error:#}");
             }
         }
         let sleep = tokio::time::sleep(Duration::from_secs(config.sync_interval_secs));

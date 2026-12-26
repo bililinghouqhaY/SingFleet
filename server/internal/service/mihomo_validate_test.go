@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func TestMihomoValidateDisabledAndMissingBinary(t *testing.T) {
-	t.Setenv("SINGPLANE_MIHOMO_BIN", "off")
+	t.Setenv("SINGFLEET_MIHOMO_BIN", "off")
 	res, err := service.ValidateMihomoYAML(context.Background(), "mode: rule\n")
 	if err != nil {
 		t.Fatalf("expected nil error when disabled, got %v", err)
@@ -20,7 +20,7 @@ func TestMihomoValidateDisabledAndMissingBinary(t *testing.T) {
 		t.Fatalf("unexpected disabled result: %+v", res)
 	}
 
-	t.Setenv("SINGPLANE_MIHOMO_BIN", "/nonexistent/path/to/mihomo-bin")
+	t.Setenv("SINGFLEET_MIHOMO_BIN", "/nonexistent/path/to/mihomo-bin")
 	res, err = service.ValidateMihomoYAML(context.Background(), "mode: rule\n")
 	if !errors.Is(err, service.ErrMihomoValidation) {
 		t.Fatalf("expected ErrMihomoValidation for missing explicit bin, got %v", err)
@@ -31,12 +31,12 @@ func TestMihomoValidateDisabledAndMissingBinary(t *testing.T) {
 }
 
 func TestMihomoValidateRealKernelMRSAndSub(t *testing.T) {
-	bin := os.Getenv("SINGPLANE_MIHOMO_BIN")
+	bin := os.Getenv("SINGFLEET_MIHOMO_BIN")
 	if bin == "" {
 		bin = os.Getenv("MIHOMO_BIN")
 	}
 	if bin == "" {
-		t.Skip("SINGPLANE_MIHOMO_BIN not set")
+		t.Skip("SINGFLEET_MIHOMO_BIN not set")
 	}
 
 	d := fixture(t)

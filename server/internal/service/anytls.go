@@ -16,7 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 var legacyProtocolCheck = regexp.MustCompile(`(?i)\bcheck\s*\(\s*protocol\s+in\s*\(\s*'vless'\s*,\s*'hysteria2'\s*\)\s*\)`)

@@ -1,0 +1,26 @@
+[Unit]
+Description=SingFleet server
+After=network.target
+
+[Service]
+Type=simple
+# Create the dedicated account and root:singfleet (0640) environment file first.
+User=singfleet
+Group=singfleet
+EnvironmentFile=/etc/singfleet/server.env
+ExecStart=/usr/local/bin/singfleet-server
+StateDirectory=singfleet
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/singfleet
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/singfleet
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

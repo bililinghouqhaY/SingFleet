@@ -18,11 +18,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"singplane/server/internal/auth"
-	"singplane/server/internal/config"
-	"singplane/server/internal/db"
-	"singplane/server/internal/service"
-	"singplane/server/webdist"
+	"singfleet/server/internal/auth"
+	"singfleet/server/internal/config"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/service"
+	"singfleet/server/webdist"
 )
 
 type API struct {

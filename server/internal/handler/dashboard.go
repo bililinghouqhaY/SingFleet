@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"sort"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 const dashboardSummary = `SELECT

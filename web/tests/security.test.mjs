@@ -332,7 +332,7 @@ test('installer open, Realm toggle and token copy bind the displayed node code',
     if (!url.includes('/install-cmd')) return Response.json({})
     requests.push(url)
     return conflict ? Response.json({}, { status: 409 }) :
-      Response.json({ command: "SINGPLANE_NODE_TOKEN='test-token' sh install", node_token: 'test-token' })
+      Response.json({ command: "SINGFLEET_NODE_TOKEN='test-token' sh install", node_token: 'test-token' })
   }, async state => {
     const flush = () => new Promise(resolve => setImmediate(resolve))
     state.command(state.data[0])
@@ -591,7 +591,7 @@ test('snapshot download rejects a short passphrase and clears secrets when the s
     assert.equal(state.snapshotDownloadPass, 'short')
     await state.applyAction()
     assert.deepEqual(requests, ['/api/v1/admin/backups/snapshots'])
-    window.dispatchEvent(new Event('singplane-session-ended'))
+    window.dispatchEvent(new Event('singfleet-session-ended'))
     assert.equal(state.pending, undefined)
     assert.equal(state.exportPass, '')
     assert.equal(state.snapshotDownloadPass, '')
@@ -657,8 +657,8 @@ test('provider YAML checks effective HTTPS addresses and removes nested URLs fro
 
 test('the displayed installer requires a separate token and retains installer options', () => {
   const token = 'node-fixture'
-  const safe = nodeInstallCommand("SINGPLANE_NODE_TOKEN='node-fixture' sh install --with-realm", token)
-  assert.match(safe, /SINGPLANE_NODE_TOKEN=.*\$\{SINGPLANE_NODE_TOKEN:/)
+  const safe = nodeInstallCommand("SINGFLEET_NODE_TOKEN='node-fixture' sh install --with-realm", token)
+  assert.match(safe, /SINGFLEET_NODE_TOKEN=.*\$\{SINGFLEET_NODE_TOKEN:/)
   assert.match(safe, /--with-realm/)
   assert.doesNotMatch(safe, /node-fixture/)
   assert.throws(() => nodeInstallCommand('sh install --node-token node-fixture', token))
@@ -680,7 +680,7 @@ test('hidden pages, ended sessions and unmount invalidate pending reveals', asyn
   })
   try {
     app.mount({})
-    for (const event of ['visibilitychange', 'pagehide', 'singplane-session-ended', 'singplane-clear-secrets']) {
+    for (const event of ['visibilitychange', 'pagehide', 'singfleet-session-ended', 'singfleet-clear-secrets']) {
       const current = lifetime.guard()
       secret = 'fixture'
       if (event === 'visibilitychange') {
@@ -826,7 +826,7 @@ test('global and user save paths retain conflicting drafts and never enable a di
       return Response.json({ updated_at: global ? ++globalVersion : ++userVersion })
     }
     if (path.endsWith('/global')) return Response.json({ updated_at: globalVersion, panel_domain: 'panel.example',
-      config: { proxy_providers: [], rule_providers: [], builtin_provider: { name: 'singplane_nodes', prefix: 'SingPlane' } } })
+      config: { proxy_providers: [], rule_providers: [], builtin_provider: { name: 'singfleet_nodes', prefix: 'SingFleet' } } })
     if (path.endsWith('/users')) return Response.json({ items: [member] })
     if (path.endsWith('/layers')) return Response.json({ items: [] })
     return Response.json({ ...member, updated_at: userVersion, override: {} })
@@ -842,7 +842,7 @@ test('global and user save paths retain conflicting drafts and never enable a di
     globalVersion++
     await state.save()
     assert.equal(writes[0].expected_updated_at, 7)
-    assert.deepEqual(writes[0].config.builtin_provider, { name: 'singplane_nodes', prefix: 'SingPlane' })
+    assert.deepEqual(writes[0].config.builtin_provider, { name: 'singfleet_nodes', prefix: 'SingFleet' })
     assert.equal(state.global.panel_domain, 'draft.example')
     assert.equal(state.saveBlocked, true)
     await state.save()
@@ -1052,7 +1052,7 @@ test('MRS overlay layers fold onto user baseline and support layer creation with
   const base = {
     basic: {},
     dns: { fake_ip_filter: ['MATCH,fake-ip'], nameserver_policy: [], hosts: [] },
-    builtin_provider: { enabled: true, name: 'SingPlane' },
+    builtin_provider: { enabled: true, name: 'SingFleet' },
     proxy_providers: [],
     custom_proxies: [{ name: '直连', enabled: true, yaml: 'name: 直连\ntype: direct' }],
     proxy_groups: [

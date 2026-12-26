@@ -226,8 +226,8 @@ pub(crate) async fn confirm_stats(config: &Config) -> Result<()> {
                 rpc::stats_service_client::StatsServiceClient::connect(endpoint.clone()).await?;
             client
                 .query_stats(rpc::QueryStatsRequest {
-                    pattern: "singplane-agent-health".into(),
-                    patterns: vec!["singplane-agent-health".into()],
+                    pattern: "singfleet-agent-health".into(),
+                    patterns: vec!["singfleet-agent-health".into()],
                     reset: false,
                     ..Default::default()
                 })
@@ -515,7 +515,7 @@ fn render(desired: &Desired, mut base: Value, access_log_path: Option<&Path>) ->
     }
     for relay in &desired.relays {
         ensure!(
-            relay.tag.starts_with("singplane-relay-") && valid_component(&relay.tag),
+            relay.tag.starts_with("singfleet-relay-") && valid_component(&relay.tag),
             "invalid relay tag"
         );
         ensure!(
@@ -971,7 +971,7 @@ pub(crate) async fn flush_before_change(
         Ok(delta) => store.merge(delta),
         Err(error) if withdrawal => {
             let gap = format!("accounting gap: traffic counters unavailable during credential withdrawal: {error:#}");
-            eprintln!("singplane-agent: {gap}");
+            eprintln!("singfleet-agent: {gap}");
             store.set_text("last_error", &gap)
         }
         Err(error)
@@ -1101,7 +1101,7 @@ fn managed_relays(config: &Value) -> HashSet<&Value> {
             inbound["type"] == "direct"
                 && inbound["tag"]
                     .as_str()
-                    .is_some_and(|tag| tag.starts_with("singplane-relay-"))
+                    .is_some_and(|tag| tag.starts_with("singfleet-relay-"))
         })
         .collect()
 }
@@ -1290,7 +1290,7 @@ pub async fn apply(
                 candidate = render(desired, base.clone(), None);
             }
             Err(error) if full_withdrawal && has_base => {
-                eprintln!("singplane-agent: withdrawing with minimal config after base validation failure: {error:#}");
+                eprintln!("singfleet-agent: withdrawing with minimal config after base validation failure: {error:#}");
                 break checked_config(config, render(desired, json!({}), start.path.as_deref())?)
                     .await?;
             }
@@ -1331,7 +1331,7 @@ pub async fn apply(
         artifact.install(config, store, &tmp, None).await?;
     }
     if !telemetry_warning.is_empty() {
-        eprintln!("singplane-agent: {telemetry_warning}");
+        eprintln!("singfleet-agent: {telemetry_warning}");
     }
     store.set_text("activity_warning", &telemetry_warning)?;
     prune_anytls_pems(path, &pems)?;
@@ -1460,7 +1460,7 @@ mod tests {
             expected.extend([
                 json!({"action":"resolve"}),
                 json!({
-                    "inbound":["singplane-relay-1","singplane-relay-2","singplane-relay-3"],
+                    "inbound":["singfleet-relay-1","singfleet-relay-2","singfleet-relay-3"],
                     "ip_cidr":[
                         "127.0.0.0/8",
                         "0.0.0.0/8",
@@ -1472,7 +1472,7 @@ mod tests {
                     ],
                     "action":"reject"
                 }),
-                json!({"inbound":["singplane-relay-1","singplane-relay-2","singplane-relay-3"],"outbound":"direct"}),
+                json!({"inbound":["singfleet-relay-1","singfleet-relay-2","singfleet-relay-3"],"outbound":"direct"}),
                 json!({"ip_is_private":true,"action":"reject"}),
                 json!({"ip_cidr":["169.254.0.0/16","100.64.0.0/10","fe80::/10"],"action":"reject"}),
                 json!({"action":"sniff"}),
@@ -1497,7 +1497,7 @@ mod tests {
         }]));
         desired.relays = vec![
             RelayForward {
-                tag: "singplane-relay-mesh".into(),
+                tag: "singfleet-relay-mesh".into(),
                 listen_addr: "::".into(),
                 listen_port: 8443,
                 network: "tcp".into(),
@@ -1505,7 +1505,7 @@ mod tests {
                 target_port: 443,
             },
             RelayForward {
-                tag: "singplane-relay-lan".into(),
+                tag: "singfleet-relay-lan".into(),
                 listen_addr: "::".into(),
                 listen_port: 8444,
                 network: "tcp".into(),
@@ -1573,32 +1573,32 @@ mod tests {
 
         // Managed relays allow CGNAT (100.64.x.x) and RFC1918 (10.x.x.x) targets.
         assert_eq!(
-            eval("singplane-relay-mesh", "100.64.10.2".parse().unwrap()),
+            eval("singfleet-relay-mesh", "100.64.10.2".parse().unwrap()),
             "direct"
         );
         assert_eq!(
-            eval("singplane-relay-lan", "10.10.10.5".parse().unwrap()),
+            eval("singfleet-relay-lan", "10.10.10.5".parse().unwrap()),
             "direct"
         );
         // Managed relays still reject loopback and cloud IMDS endpoints.
         assert_eq!(
-            eval("singplane-relay-mesh", "127.0.0.1".parse().unwrap()),
+            eval("singfleet-relay-mesh", "127.0.0.1".parse().unwrap()),
             "reject"
         );
         assert_eq!(
-            eval("singplane-relay-mesh", "169.254.169.254".parse().unwrap()),
+            eval("singfleet-relay-mesh", "169.254.169.254".parse().unwrap()),
             "reject"
         );
         assert_eq!(
-            eval("singplane-relay-mesh", "100.100.100.200".parse().unwrap()),
+            eval("singfleet-relay-mesh", "100.100.100.200".parse().unwrap()),
             "reject"
         );
         assert_eq!(
-            eval("singplane-relay-mesh", "::1".parse().unwrap()),
+            eval("singfleet-relay-mesh", "::1".parse().unwrap()),
             "reject"
         );
         assert_eq!(
-            eval("singplane-relay-mesh", "fd00:ec2::254".parse().unwrap()),
+            eval("singfleet-relay-mesh", "fd00:ec2::254".parse().unwrap()),
             "reject"
         );
         // Regular proxy users remain blocked from RFC1918, CGNAT, loopback, and IMDS.
@@ -1616,7 +1616,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn bundled_core_checks_minimal_and_custom_configs_with_security_enabled() -> Result<()> {
-        let bin = match std::env::var_os("SINGPLANE_TEST_SINGBOX") {
+        let bin = match std::env::var_os("SINGFLEET_TEST_SINGBOX") {
             Some(path) => PathBuf::from(path),
             None => {
                 let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
@@ -1865,9 +1865,9 @@ mod tests {
 
     fn relay_forwards() -> Vec<RelayForward> {
         serde_json::from_value(json!([
-            {"tag":"singplane-relay-1","listen_addr":"::","listen_port":8445,"network":"tcp","target_host":"tw1.example.com","target_port":30001},
-            {"tag":"singplane-relay-2","listen_addr":"0.0.0.0","listen_port":8446,"network":"tcp","target_host":"203.0.113.7","target_port":25},
-            {"tag":"singplane-relay-3","listen_addr":"::","listen_port":8445,"network":"udp","target_host":"2001:db8::1","target_port":30003}
+            {"tag":"singfleet-relay-1","listen_addr":"::","listen_port":8445,"network":"tcp","target_host":"tw1.example.com","target_port":30001},
+            {"tag":"singfleet-relay-2","listen_addr":"0.0.0.0","listen_port":8446,"network":"tcp","target_host":"203.0.113.7","target_port":25},
+            {"tag":"singfleet-relay-3","listen_addr":"::","listen_port":8445,"network":"udp","target_host":"2001:db8::1","target_port":30003}
         ])).unwrap()
     }
 
@@ -1884,17 +1884,17 @@ mod tests {
         assert_eq!(inbounds.len(), 6);
         assert_eq!(
             inbounds[3],
-            json!({"type":"direct","tag":"singplane-relay-1","listen":"::","listen_port":8445,
+            json!({"type":"direct","tag":"singfleet-relay-1","listen":"::","listen_port":8445,
             "network":"tcp","override_address":"tw1.example.com","override_port":30001})
         );
         assert_eq!(
             inbounds[4],
-            json!({"type":"direct","tag":"singplane-relay-2","listen":"0.0.0.0","listen_port":8446,
+            json!({"type":"direct","tag":"singfleet-relay-2","listen":"0.0.0.0","listen_port":8446,
             "network":"tcp","override_address":"203.0.113.7","override_port":25})
         );
         assert_eq!(
             inbounds[5],
-            json!({"type":"direct","tag":"singplane-relay-3","listen":"::","listen_port":8445,
+            json!({"type":"direct","tag":"singfleet-relay-3","listen":"::","listen_port":8445,
             "network":"udp","override_address":"2001:db8::1","override_port":30003})
         );
         assert_eq!(
@@ -1903,7 +1903,7 @@ mod tests {
         );
         assert_eq!(
             result["route"]["rules"],
-            json!([{"inbound":["singplane-relay-1","singplane-relay-2","singplane-relay-3"],"outbound":"direct"}])
+            json!([{"inbound":["singfleet-relay-1","singfleet-relay-2","singfleet-relay-3"],"outbound":"direct"}])
         );
         assert_eq!(result["route"]["final"], "custom");
         assert_eq!(
@@ -1968,18 +1968,18 @@ mod tests {
 
     #[test]
     fn relays_require_valid_unique_tags_and_listeners() {
-        let vless = json!({"protocol":"vless","tag":"singplane-relay-taken","listen":"::","listen_port":443,"users":[]});
+        let vless = json!({"protocol":"vless","tag":"singfleet-relay-taken","listen":"::","listen_port":443,"users":[]});
         let mut state = desired(json!([vless, hy2(), anytls()]));
         let relays = relay_forwards();
         for (field, value, error) in [
             ("tag", json!("relay-1"), "invalid relay tag"),
-            ("tag", json!("singplane-relay-#1"), "invalid relay tag"),
+            ("tag", json!("singfleet-relay-#1"), "invalid relay tag"),
             (
                 "tag",
-                json!("singplane-relay-taken"),
+                json!("singfleet-relay-taken"),
                 "duplicate inbound tag",
             ),
-            ("tag", json!("singplane-relay-1"), "duplicate inbound tag"),
+            ("tag", json!("singfleet-relay-1"), "duplicate inbound tag"),
             ("listen_addr", json!("localhost"), "listen address"),
             ("listen_port", json!(0), "relay port"),
             ("target_port", json!(0), "relay port"),
@@ -1988,7 +1988,7 @@ mod tests {
             ("listen_port", json!(8443), "listener collision"),
             ("listen_port", json!(8445), "listener collision"),
         ] {
-            let mut input = json!({"tag":"singplane-relay-extra","listen_addr":"127.0.0.1","listen_port":9444,"network":"tcp","target_host":"node.example","target_port":1234});
+            let mut input = json!({"tag":"singfleet-relay-extra","listen_addr":"127.0.0.1","listen_port":9444,"network":"tcp","target_host":"node.example","target_port":1234});
             input[field] = value;
             state.relays = relays.clone();
             state.relays.push(serde_json::from_value(input).unwrap());
@@ -2016,7 +2016,7 @@ mod tests {
         let installed = tempfile::NamedTempFile::new()?;
         fs::write(installed.path(), serde_json::to_vec(&original)?)?;
         for (key, value) in [
-            ("tag", json!("singplane-relay-new")),
+            ("tag", json!("singfleet-relay-new")),
             ("listen", json!("127.0.0.1")),
             ("listen_port", json!(9123)),
             ("network", json!("udp")),

@@ -30,7 +30,7 @@ const defaults: Settings = {
   panel_base_url: 'https://panel.example.com',
   panel_domain: '',
   sub_domain: '',
-  panel_proxy_group: 'SingPlane 面板专线',
+  panel_proxy_group: 'SingFleet 面板专线',
   panel_node_filter: '(?i)panel|control|edge-1',
   panel_group_hidden: 'true',
   sub_enable_ipv6: 'false',
@@ -341,7 +341,7 @@ function remove(k: Passkey) {
         <div class="form-grid">
           <label>隐身面板域名<input v-model.trim="form.panel_domain" placeholder="dash.example.com" /></label>
           <label>订阅域名<input v-model.trim="form.sub_domain" placeholder="sub.example.com" /></label>
-          <label>面板专线分组名<input v-model.trim="form.panel_proxy_group" placeholder="SingPlane 面板专线" /></label>
+          <label>面板专线分组名<input v-model.trim="form.panel_proxy_group" placeholder="SingFleet 面板专线" /></label>
           <label>面板专线节点正则<input v-model="form.panel_node_filter" class="mono" spellcheck="false" placeholder="(?i)panel|control|edge-1" /></label>
         </div>
         <label class="check-row" style="margin-top: 8px;">

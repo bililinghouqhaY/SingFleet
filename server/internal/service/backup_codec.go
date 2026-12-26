@@ -17,12 +17,12 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/crypto/scrypt"
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 const (
-	backupFormat    = "singplane-backup-v1"
-	encryptedFormat = "singplane-backup-enc-v1"
+	backupFormat    = "singfleet-backup-v1"
+	encryptedFormat = "singfleet-backup-enc-v1"
 	MaxBackupFile   = 10 << 20
 	maxBackupJSON   = 16 << 20
 )

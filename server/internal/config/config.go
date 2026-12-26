@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-const DefaultRPName = "SingPlane"
+const DefaultRPName = "SingFleet"
 
 type Config struct {
 	Listen, Database, RPID, RPName string
@@ -21,12 +21,12 @@ func env(fallback string, keys ...string) string {
 	return fallback
 }
 func Load() Config {
-	origins := strings.FieldsFunc(env("https://panel.example.com,http://localhost:3002", "SINGPLANE_RP_ORIGINS", "RP_ORIGINS", "RPOrigins"), func(r rune) bool { return r == ',' || r == ' ' })
+	origins := strings.FieldsFunc(env("https://panel.example.com,http://localhost:3002", "SINGFLEET_RP_ORIGINS", "RP_ORIGINS", "RPOrigins"), func(r rune) bool { return r == ',' || r == ' ' })
 	return Config{
-		Listen:    env("127.0.0.1:3002", "SINGPLANE_LISTEN", "SINGPLANE_LISTEN_ADDR"),
-		Database:  env("singplane.db", "SINGPLANE_DB_PATH"),
-		RPID:      env("panel.example.com", "SINGPLANE_RP_ID", "RP_ID", "RPID"),
-		RPName:    env(DefaultRPName, "SINGPLANE_RP_NAME"),
+		Listen:    env("127.0.0.1:3002", "SINGFLEET_LISTEN", "SINGFLEET_LISTEN_ADDR"),
+		Database:  env("singfleet.db", "SINGFLEET_DB_PATH"),
+		RPID:      env("panel.example.com", "SINGFLEET_RP_ID", "RP_ID", "RPID"),
+		RPName:    env(DefaultRPName, "SINGFLEET_RP_NAME"),
 		RPOrigins: origins,
 	}
 }

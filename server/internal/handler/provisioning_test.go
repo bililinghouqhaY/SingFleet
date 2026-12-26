@@ -117,7 +117,7 @@ func TestAgentCoreUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	sign := func(arch, version, digest string) string {
-		return base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, []byte(fmt.Sprintf("singplane-ota-v1\n%s\n%s\n%s\n", arch, version, digest))))
+		return base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, []byte(fmt.Sprintf("singfleet-ota-v1\n%s\n%s\n%s\n", arch, version, digest))))
 	}
 	amdSig := sign("amd64", "1.14.2", amd)
 	armSig := sign("arm64", "1.14.3", arm)
@@ -146,7 +146,7 @@ func TestAgentCoreUpdate(t *testing.T) {
 		}
 		wire, _ := u["signature"].(string)
 		sig, err := base64.StdEncoding.DecodeString(wire)
-		message := fmt.Sprintf("singplane-ota-v1\n%s\n%s\n%s\n", arch, u["version"], u["sha256"])
+		message := fmt.Sprintf("singfleet-ota-v1\n%s\n%s\n%s\n", arch, u["version"], u["sha256"])
 		if err != nil || !ed25519.Verify(publicKey, []byte(message), sig) {
 			t.Fatal("offer signature failed verification")
 		}
@@ -261,7 +261,7 @@ func TestInstallCommandOriginAndExecution(t *testing.T) {
 	const token = "test'bearer"
 	c.call("POST", "/api/v1/admin/nodes", `{"name":"node","code":"a'b","node_token":"test'bearer"}`, 200)
 	command := func() string { return jsonObject(t, c.call("GET", route+"?with_realm=1", "", 200))["command"].(string) }
-	t.Setenv("SINGPLANE_INSTALL_SCRIPT_URL", "")
+	t.Setenv("SINGFLEET_INSTALL_SCRIPT_URL", "")
 	if !strings.Contains(command(), "https://sub.example.com/install-agent.sh") {
 		t.Fatal("missing default subscription origin")
 	}
@@ -280,11 +280,11 @@ func TestInstallCommandOriginAndExecution(t *testing.T) {
 		t.Fatal("missing --ota-public-key in generated install command")
 	}
 	for _, raw := range []string{"https://dist.example.evil.test/i", "https://dist.example@evil.test/i", "https://user@dist.example/i", "https://dist.example:8443/i", "http://dist.example/i", "/i"} {
-		t.Setenv("SINGPLANE_INSTALL_SCRIPT_URL", raw)
+		t.Setenv("SINGFLEET_INSTALL_SCRIPT_URL", raw)
 		c.call("GET", route, "", 400)
 	}
 	const scriptURL = "https://dist.example/releases/i"
-	t.Setenv("SINGPLANE_INSTALL_SCRIPT_URL", scriptURL)
+	t.Setenv("SINGFLEET_INSTALL_SCRIPT_URL", scriptURL)
 	cmd := command()
 	if !strings.Contains(cmd, scriptURL) || strings.Contains(cmd, "--node-token") || strings.Contains(cmd, "--token ") || strings.Contains(cmd, "| sh") {
 		t.Fatal("unsafe installer command")
@@ -303,7 +303,7 @@ set -eu
 while [ "$1" != -o ]; do shift; done
 cat > "$2" <<'INSTALLER'
 set -eu
-printf '%s\n' "$SINGPLANE_NODE_TOKEN" "$@" > "$RESULT"
+printf '%s\n' "$SINGFLEET_NODE_TOKEN" "$@" > "$RESULT"
 INSTALLER
 printf '%s' "$HTTP_STATUS"
 exit "$CURL_EXIT"

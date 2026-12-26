@@ -1,7 +1,7 @@
-# Include this file in nginx's http context (e.g. /etc/nginx/conf.d/singplane.conf).
+# Include this file in nginx's http context (e.g. /etc/nginx/conf.d/singfleet.conf).
 # Replace the example names and certificate paths. The backend must listen on
 # 127.0.0.1:3002 (or adjust each proxy_pass). Test with nginx -t before reload.
-limit_req_zone $binary_remote_addr zone=singplane_sub:10m rate=60r/m;
+limit_req_zone $binary_remote_addr zone=singfleet_sub:10m rate=60r/m;
 limit_req_status 429;
 
 server {
@@ -32,11 +32,11 @@ server {
     proxy_set_header X-Forwarded-For $remote_addr;
 
     location ^~ /sub/ {
-        limit_req zone=singplane_sub burst=20 nodelay;
+        limit_req zone=singfleet_sub burst=20 nodelay;
         proxy_pass http://127.0.0.1:3002/sub/;
     }
     location ^~ /mrs/ {
-        limit_req zone=singplane_sub burst=20 nodelay;
+        limit_req zone=singfleet_sub burst=20 nodelay;
         proxy_pass http://127.0.0.1:3002/mrs/;
     }
     location = /api/v1/agent/sync {
@@ -49,12 +49,12 @@ server {
 
     # Publish only release assets, the installer and SHA256SUMS in this directory.
     location ^~ /downloads/ {
-        alias /var/www/singplane-downloads/;
+        alias /var/www/singfleet-downloads/;
         autoindex off;
         default_type application/octet-stream;
     }
     location = /install-agent.sh {
-        alias /var/www/singplane-downloads/install-agent.sh;
+        alias /var/www/singfleet-downloads/install-agent.sh;
         default_type text/plain;
     }
 
@@ -67,8 +67,8 @@ server {
 
 # Optional Stealth Panel. Omit this block for a subscription-only gateway.
 # Reach this loopback listener over your private route or tunnel. Use the hostname
-# as SINGPLANE_RP_ID and the exact browser origin (including any nonstandard port)
-# as SINGPLANE_RP_ORIGINS, e.g. https://dash.example.com:18443.
+# as SINGFLEET_RP_ID and the exact browser origin (including any nonstandard port)
+# as SINGFLEET_RP_ORIGINS, e.g. https://dash.example.com:18443.
 server {
     listen 127.0.0.2:18443 ssl;
     server_name dash.example.com;

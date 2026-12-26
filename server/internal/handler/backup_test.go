@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 const backups = "/api/v1/admin/backups"
@@ -86,7 +86,7 @@ func TestBackupFullRoundTrip(t *testing.T) {
 	}
 	enc := file.Body.Bytes()
 	info := jsonObject(t, c.call("POST", backups+"/inspect", backupInput(t, enc, "full-export-pass"), 200))
-	if info["sha256"] != s["sha256"] || info["valid"] != true || info["format_version"] != "singplane-backup-v1" || info["encrypted"] != true {
+	if info["sha256"] != s["sha256"] || info["valid"] != true || info["format_version"] != "singfleet-backup-v1" || info["encrypted"] != true {
 		t.Fatal(info)
 	}
 	// Mutate users, passkeys, admins, nodes, endpoints, and settings after snapshot #1.
@@ -186,7 +186,7 @@ func TestBackupEncryptedAndCorrupt(t *testing.T) {
 	}
 	c.call("POST", backups+"/import", backupImport(t, encrypted, ""), 400)
 	gz := c.call("POST", backups+"/export", `{"scope":"mrs"}`, 200).Body.Bytes()
-	corrupted := bytes.Replace(gunzipBackup(t, gz), []byte("singplane-backup-v1"), []byte("singplane-backup-v2"), 1)
+	corrupted := bytes.Replace(gunzipBackup(t, gz), []byte("singfleet-backup-v1"), []byte("singfleet-backup-v2"), 1)
 	tampered := bytes.Replace(gunzipBackup(t, gz), []byte("panel_domain"), []byte("ppnel_domain"), 1)
 	var oversized bytes.Buffer
 	z := gzip.NewWriter(&oversized)

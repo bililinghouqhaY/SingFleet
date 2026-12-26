@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 func generateReality(_ http.ResponseWriter, _ *http.Request) (any, error) {

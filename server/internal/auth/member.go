@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"time"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 type Member struct {

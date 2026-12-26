@@ -189,7 +189,7 @@ pub struct ActivityTracker {
 impl ActivityTracker {
     pub fn load(store: &Store) -> Self {
         let saved = store.activity_state().unwrap_or_else(|error| {
-            eprintln!("singplane-agent: read activity cursor: {error:#}");
+            eprintln!("singfleet-agent: read activity cursor: {error:#}");
             ActivityState::default()
         });
         Self::new(saved, String::new())
@@ -268,7 +268,7 @@ impl ActivityTracker {
         if state != self.saved {
             match store.save_activity_state(&state) {
                 Ok(()) => self.saved = state,
-                Err(error) => eprintln!("singplane-agent: save activity cursor: {error:#}"),
+                Err(error) => eprintln!("singfleet-agent: save activity cursor: {error:#}"),
             }
         }
     }
@@ -463,12 +463,12 @@ impl ActivityTracker {
         });
         if let Err(error) = self.drain_log(now) {
             if error.kind() != io::ErrorKind::NotFound {
-                eprintln!("singplane-agent: polling sing-box access log: {error}");
+                eprintln!("singfleet-agent: polling sing-box access log: {error}");
             }
         }
         if self.diagnostics != Diagnostics::default() {
             eprintln!(
-                "singplane-agent: sing-box activity log: {:?}",
+                "singfleet-agent: sing-box activity log: {:?}",
                 std::mem::take(&mut self.diagnostics)
             );
         }

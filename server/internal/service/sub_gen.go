@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 	"slices"
 	"strconv"
 	"strings"
@@ -226,7 +226,7 @@ func SubscriptionFor(ctx context.Context, d *sql.DB, token string, now int64) (S
 		if err != nil {
 			return result, err
 		}
-		result.Headers = subscriptionHeaders("SingPlane-"+tier, u["upload_bytes"].(int64), u["download_bytes"].(int64), u["traffic_limit_bytes"].(int64), expiry)
+		result.Headers = subscriptionHeaders("SingFleet-"+tier, u["upload_bytes"].(int64), u["download_bytes"].(int64), u["traffic_limit_bytes"].(int64), expiry)
 		return result, nil
 	}
 	proxies := []db.Record{}
@@ -308,7 +308,7 @@ func SubscriptionFor(ctx context.Context, d *sql.DB, token string, now int64) (S
 	if err != nil {
 		return result, err
 	}
-	result.Headers = subscriptionHeaders("SingPlane-"+tier, u["upload_bytes"].(int64), u["download_bytes"].(int64), u["traffic_limit_bytes"].(int64), expiry)
+	result.Headers = subscriptionHeaders("SingFleet-"+tier, u["upload_bytes"].(int64), u["download_bytes"].(int64), u["traffic_limit_bytes"].(int64), expiry)
 	return result, nil
 }
 
@@ -487,8 +487,8 @@ func mergeGroups(doc map[string]any, names []string) error {
 		}
 		valid[n] = true
 	}
-	curated, _ := doc["x-singplane-curated"].(bool)
-	delete(doc, "x-singplane-curated")
+	curated, _ := doc["x-singfleet-curated"].(bool)
+	delete(doc, "x-singfleet-curated")
 	proxySet := map[string]bool{}
 	for _, n := range names {
 		proxySet[n] = true

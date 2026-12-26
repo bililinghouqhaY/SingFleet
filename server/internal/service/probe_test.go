@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func probeFixture(t *testing.T) *sql.DB {

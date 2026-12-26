@@ -92,7 +92,7 @@ func (n *Notifier) send(ctx context.Context, msg string, test bool) error {
 	if !telegramToken.MatchString(s["tg_bot_token"]) || s["tg_chat_id"] == "" {
 		return errors.New("configure a Telegram bot token and chat ID")
 	}
-	form := url.Values{"chat_id": {s["tg_chat_id"]}, "text": {"SingPlane · " + msg}}
+	form := url.Values{"chat_id": {s["tg_chat_id"]}, "text": {"SingFleet · " + msg}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+s["tg_bot_token"]+"/sendMessage", strings.NewReader(form.Encode()))
 	if err != nil {
 		return errors.New("invalid Telegram request")

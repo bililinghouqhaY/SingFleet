@@ -8,9 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"singplane/server/internal/config"
-	"singplane/server/internal/db"
-	"singplane/server/internal/handler"
+	"singfleet/server/internal/config"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/handler"
 	"strings"
 	"testing"
 )
@@ -150,7 +150,7 @@ func TestAdminAndAuthRoutes(t *testing.T) {
 	c.call("POST", "/api/v1/auth/passkey/register/begin", "", 401)
 	c.call("POST", "/api/v1/auth/recovery/login", `{"username":"admin","recovery_token":"wrong"}`, 401)
 	login(c, token)
-	session := c.cookies["singplane_session"]
+	session := c.cookies["singfleet_session"]
 	if session == nil || !session.HttpOnly || session.SameSite != http.SameSiteStrictMode {
 		t.Fatal("session flags")
 	}
@@ -217,6 +217,6 @@ func TestAdminAndAuthRoutes(t *testing.T) {
 	c.call("DELETE", base+"/nodes/1", "", 200)
 	c.call("DELETE", base+"/users/1", "", 200)
 	c.call("POST", "/api/v1/auth/logout", "", 200)
-	c.cookies["singplane_session"] = session
+	c.cookies["singfleet_session"] = session
 	c.call("GET", base+"/dashboard", "", 401)
 }

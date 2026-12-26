@@ -145,7 +145,7 @@ function copyCmd() {
 
 function copyToken() {
   if (!installToken.value) return
-  run(() => copyText(installToken.value), '已复制节点令牌，请先 export SINGPLANE_NODE_TOKEN')
+  run(() => copyText(installToken.value), '已复制节点令牌，请先 export SINGFLEET_NODE_TOKEN')
 }
 </script>
 
@@ -264,7 +264,7 @@ function copyToken() {
             <Copy :size="14" />复制令牌
           </button>
         </div>
-        <pre class="code-line">export SINGPLANE_NODE_TOKEN='&lt;点击右上角复制令牌粘贴到此处&gt;'</pre>
+        <pre class="code-line">export SINGFLEET_NODE_TOKEN='&lt;点击右上角复制令牌粘贴到此处&gt;'</pre>
       </div>
 
       <div class="cmd-step">

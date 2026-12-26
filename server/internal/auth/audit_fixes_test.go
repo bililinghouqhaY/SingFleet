@@ -15,8 +15,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	wa "github.com/go-webauthn/webauthn/webauthn"
-	"singplane/server/internal/config"
-	"singplane/server/internal/db"
+	"singfleet/server/internal/config"
+	"singfleet/server/internal/db"
 )
 
 func newTestAuth(t *testing.T) *Auth {

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Offline Ed25519 signer and optional SSH publisher for singplane-agent OTA releases.
+"""Offline Ed25519 signer and optional SSH publisher for singfleet-agent OTA releases.
 
 Signing format (must match agent/src/agent_ota.rs verify_signature):
-    singplane-agent-ota-v1\n<arch>\n<version>\n<sha256_lowercase>\n
+    singfleet-agent-ota-v1\n<arch>\n<version>\n<sha256_lowercase>\n
 
-Private key is stored locally (~/.ssh/singplane_agent_ota_ed25519.key) as a
+Private key is stored locally (~/.ssh/singfleet_agent_ota_ed25519.key) as a
 32-byte raw seed in hex and must NEVER leave the operator workstation.
 """
 from __future__ import annotations
@@ -31,10 +31,10 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
-DEFAULT_KEY_PATH = pathlib.Path.home() / ".ssh" / "singplane_agent_ota_ed25519.key"
-DEFAULT_DOWNLOADS_DIR = "/var/www/singplane-downloads"
-DEFAULT_DB_PATH = "/var/lib/singplane/singplane.db"
-SIGNING_CONTEXT = "singplane-agent-ota-v1"
+DEFAULT_KEY_PATH = pathlib.Path.home() / ".ssh" / "singfleet_agent_ota_ed25519.key"
+DEFAULT_DOWNLOADS_DIR = "/var/www/singfleet-downloads"
+DEFAULT_DB_PATH = "/var/lib/singfleet/singfleet.db"
+SIGNING_CONTEXT = "singfleet-agent-ota-v1"
 SEMVER_RE = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
@@ -132,11 +132,11 @@ def publish_over_ssh(
         q_dir = shlex.quote(downloads_dir)
         for arch, info in artifacts.items():
             local_path = pathlib.Path(info["path"])
-            remote_ver = shlex.quote(f"{downloads_dir}/singplane-agent-{version}-linux-{arch}")
-            remote_latest = shlex.quote(f"{downloads_dir}/singplane-agent-linux-{arch}")
-            remote_tmp = shlex.quote(f"{downloads_dir}/singplane-agent-{version}-linux-{arch}.tmp")
+            remote_ver = shlex.quote(f"{downloads_dir}/singfleet-agent-{version}-linux-{arch}")
+            remote_latest = shlex.quote(f"{downloads_dir}/singfleet-agent-linux-{arch}")
+            remote_tmp = shlex.quote(f"{downloads_dir}/singfleet-agent-{version}-linux-{arch}.tmp")
             gz = gzip.compress(local_path.read_bytes(), compresslevel=6)
-            print(f"Uploading {local_path.name} ({len(gz)} B gz) -> {downloads_dir}/singplane-agent-{version}-linux-{arch}")
+            print(f"Uploading {local_path.name} ({len(gz)} B gz) -> {downloads_dir}/singfleet-agent-{version}-linux-{arch}")
             r = subprocess.run(
                 ssh_cmd
                 + [
@@ -154,7 +154,7 @@ def publish_over_ssh(
         sums_script = f"""set -eu
 cd {q_dir}
 set --
-for f in singplane-agent-linux-* singplane-agent-*-linux-* sing-box-v*-linux-* realm-linux-*; do
+for f in singfleet-agent-linux-* singfleet-agent-*-linux-* sing-box-v*-linux-* realm-linux-*; do
     [ -f "$f" ] && set -- "$@" "$f"
 done
 [ "$#" -gt 0 ] || exit 1
@@ -220,16 +220,16 @@ for row in cur.execute("SELECT version, arch, substr(sha256,1,12), substr(signat
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sign and publish singplane-agent OTA releases")
+    parser = argparse.ArgumentParser(description="Sign and publish singfleet-agent OTA releases")
     parser.add_argument("--key", type=pathlib.Path, default=DEFAULT_KEY_PATH)
     parser.add_argument("--init-key", action="store_true", help="Generate offline Ed25519 keypair")
     parser.add_argument("--show-pub", action="store_true", help="Print 64-char hex public key")
     parser.add_argument("--version", help="Release semver without v prefix, e.g. 1.3.0")
     parser.add_argument(
-        "--amd64", type=pathlib.Path, help="Path to singplane-agent linux-amd64 binary"
+        "--amd64", type=pathlib.Path, help="Path to singfleet-agent linux-amd64 binary"
     )
     parser.add_argument(
-        "--arm64", type=pathlib.Path, help="Path to singplane-agent linux-arm64 binary"
+        "--arm64", type=pathlib.Path, help="Path to singfleet-agent linux-arm64 binary"
     )
     parser.add_argument(
         "--json", action="store_true", help="Output signed release manifest as JSON"

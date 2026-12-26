@@ -27,19 +27,19 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	wa "github.com/go-webauthn/webauthn/webauthn"
-	"singplane/server/internal/config"
-	"singplane/server/internal/db"
+	"singfleet/server/internal/config"
+	"singfleet/server/internal/db"
 )
 
 const (
-	SessionCookie       = "singplane_session"
-	UserCookie          = "singplane_user_session"
-	userChallengeCookie = "singplane_user_challenge"
+	SessionCookie       = "singfleet_session"
+	UserCookie          = "singfleet_user_session"
+	userChallengeCookie = "singfleet_user_challenge"
 	AdminScope          = "admin"
 	OnboardingScope     = "user_onboarding"
 	UserScope           = "user"
 )
-const challengeCookie = "singplane_challenge"
+const challengeCookie = "singfleet_challenge"
 
 var ErrCredentials = errors.New("invalid credentials or expired challenge")
 

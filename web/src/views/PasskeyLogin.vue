@@ -54,10 +54,10 @@ function method(value: boolean) {
       <div class="art-top">
         <span class="art-icon"><Network :size="21" /></span><span>网络管理平台</span>
       </div>
-      <h1>SingPlane<span>网络控制台</span></h1>
+      <h1>SingFleet<span>网络控制台</span></h1>
       <p>统一管理节点、订阅线路与网络流量。</p>
       <MeshSurface />
-      <div class="art-footer"><span class="art-dot" />SingPlane Network Console</div>
+      <div class="art-footer"><span class="art-dot" />SingFleet Network Console</div>
     </section>
     <section class="login-form">
       <div class="login-key"><Fingerprint :size="29" /></div>

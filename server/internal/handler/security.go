@@ -18,9 +18,9 @@ import (
 	"sync"
 	"time"
 
-	"singplane/server/internal/auth"
-	"singplane/server/internal/db"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/auth"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/service"
 )
 
 func securityHeaders(next http.Handler) http.Handler {

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 type userCreds struct {

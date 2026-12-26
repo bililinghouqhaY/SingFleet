@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 var SecurityPolicyDefaults = map[string]string{

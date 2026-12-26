@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS user_mrs_configs (
  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
  enabled INTEGER NOT NULL DEFAULT 1,
  mode TEXT NOT NULL DEFAULT 'inherit',
- node_prefix TEXT NOT NULL DEFAULT 'SingPlane',
+ node_prefix TEXT NOT NULL DEFAULT 'SingFleet',
  config_json TEXT NOT NULL DEFAULT '{}',
  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );

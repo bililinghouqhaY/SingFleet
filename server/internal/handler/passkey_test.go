@@ -101,7 +101,7 @@ func TestPasskeyRegistrationLoginAndRemoval(t *testing.T) {
 	login(second, token)
 	second.call("GET", "/api/v1/admin/passkeys", "", 200)
 	copySession := func() *client {
-		return &client{t: t, app: c.app, cookies: map[string]*http.Cookie{"singplane_session": c.cookies["singplane_session"]}}
+		return &client{t: t, app: c.app, cookies: map[string]*http.Cookie{"singfleet_session": c.cookies["singfleet_session"]}}
 	}
 	revision := func() int64 {
 		t.Helper()
@@ -113,7 +113,7 @@ func TestPasskeyRegistrationLoginAndRemoval(t *testing.T) {
 	}
 	checkRotation := func(previous *client, oldRev int64) {
 		t.Helper()
-		if oldRev >= revision() || previous.cookies["singplane_session"].Value == c.cookies["singplane_session"].Value {
+		if oldRev >= revision() || previous.cookies["singfleet_session"].Value == c.cookies["singfleet_session"].Value {
 			t.Fatal("admin credentials changed without rotating the session and revision")
 		}
 		previous.call("GET", "/api/v1/admin/passkeys", "", 401)
@@ -191,13 +191,13 @@ func TestMemberOnboardingAndPasskeyIsolation(t *testing.T) {
 		t.Fatal(j)
 	}
 	alice.call("POST", "/api/v1/portal/rotate-token", "", 403)
-	old := alice.cookies["singplane_user_session"]
+	old := alice.cookies["singfleet_user_session"]
 	if old.MaxAge != 900 {
 		t.Fatal("onboarding TTL")
 	}
 	key := authenticator(t, "alice-key")
 	alice.call("POST", pass+"register/finish?name=SecurityKey", key.register(challenge(t, alice, pass, "register", "")), 200)
-	if alice.cookies["singplane_user_session"].MaxAge != 43200 {
+	if alice.cookies["singfleet_user_session"].MaxAge != 43200 {
 		t.Fatal("full session TTL")
 	}
 	var burned bool
@@ -217,8 +217,8 @@ func TestMemberOnboardingAndPasskeyIsolation(t *testing.T) {
 		t.Fatal("portal endpoint projection", ep)
 	}
 	alice.call("GET", "/api/v1/admin/users", "", 401)
-	copied := *alice.cookies["singplane_user_session"]
-	copied.Name = "singplane_session"
+	copied := *alice.cookies["singfleet_user_session"]
+	copied.Name = "singfleet_session"
 	alice.cookies[copied.Name] = &copied
 	alice.call("GET", "/api/v1/admin/users", "", 401)
 	if _, err := d.Exec("INSERT INTO user_passkey_credentials(id,user_id,name,credential_json) VALUES('bob-device',2,'Bob key','{}')"); err != nil {
@@ -236,7 +236,7 @@ func TestMemberOnboardingAndPasskeyIsolation(t *testing.T) {
 	}
 	alice.remote = "192.0.2.4:1000"
 	alice.call("POST", prefix+"/logout", "", 200)
-	alice.cookies["singplane_user_session"] = old
+	alice.cookies["singfleet_user_session"] = old
 	alice.call("GET", me, "", 401)
 	alice.call("POST", prefix+"/init-login", newPassword, 401)
 	alice.call("POST", pass+"login/finish", key.assert(challenge(t, alice, pass, "login", "Alice"), 1), 200)

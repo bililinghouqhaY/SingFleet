@@ -26,9 +26,9 @@ async function request(
   if (!response.ok) {
     const data = await response.json().catch(() => null)
     if (response.status === 401 && /^(admin\/|portal\/|user-auth\/passkey\/register\/)/.test(path))
-      window.dispatchEvent(new Event('singplane-session-ended'))
+      window.dispatchEvent(new Event('singfleet-session-ended'))
     if (response.status === 403 && path.startsWith('portal/') && data?.error === 'passkey enrollment required')
-      window.dispatchEvent(new Event('singplane-enrollment-required'))
+      window.dispatchEvent(new Event('singfleet-enrollment-required'))
     if (response.status === 429) throw new Error('请求过于频繁，请稍后重试')
     throw new ApiError(response.status,
       typeof data?.error === 'string'
@@ -125,10 +125,10 @@ export function getNodeInstallCmd(node: Pick<PhysicalNode, 'id' | 'code'>, withR
 // Only accept the server's environment-variable installer command.
 export function nodeInstallCommand(command: string, token: string) {
   const quoted = "'" + token.replaceAll("'", "'\"'\"'") + "'"
-  const binding = 'SINGPLANE_NODE_TOKEN=' + quoted + ' '
+  const binding = 'SINGFLEET_NODE_TOKEN=' + quoted + ' '
   if (!token || !command.includes(binding) || /(?:^|\s)--(?:node-)?token(?:=|\s|$)/.test(command))
     throw new Error('安装接口未提供安全的环境变量命令，请更新控制台服务')
-  const safeCommand = command.replace(binding, () => 'SINGPLANE_NODE_TOKEN="${SINGPLANE_NODE_TOKEN:?请先设置节点令牌}" ')
+  const safeCommand = command.replace(binding, () => 'SINGFLEET_NODE_TOKEN="${SINGFLEET_NODE_TOKEN:?请先设置节点令牌}" ')
   if (safeCommand.includes(token) || safeCommand.includes(quoted))
     throw new Error('无法移除安装命令中的节点令牌')
   return safeCommand

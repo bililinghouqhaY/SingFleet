@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func TestMRSStudioSparseCollections(t *testing.T) {
@@ -44,7 +44,7 @@ rule-anchor:
 rule-providers:
   imported: {<<: *domain, url: https://example.test/import.mrs}
 proxy-providers:
-  singplane_nodes: {type: http, url: https://example.test/sub/old-token, proxy: Remote, override: {additional-prefix: DEMO}}
+  singfleet_nodes: {type: http, url: https://example.test/sub/old-token, proxy: Remote, override: {additional-prefix: DEMO}}
   private: {type: http, url: https://example.test/private, health-check: {enable: true, interval: 60}}
 proxies: [{name: LAN, type: direct, interface-name: tun0}]
 proxy-groups: [{name: All, type: select, use: [private], proxies: [LAN]}]
@@ -177,14 +177,14 @@ func TestMRSInheritanceIsolationPanelAndCustomMode(t *testing.T) {
 			t.Fatalf("private field %q isolation failed", secret)
 		}
 	}
-	if b.Providers["singplane_nodes"].URL != "https://sub.example/sub/sub2" || a.Providers["singplane_nodes"].URL != "https://sub.example/sub/sub1" || a.Providers["singplane_nodes"].Proxy != "DIRECT" || a.Providers["singplane_nodes"].Override["additional-prefix"] != "ALICE" {
+	if b.Providers["singfleet_nodes"].URL != "https://sub.example/sub/sub2" || a.Providers["singfleet_nodes"].URL != "https://sub.example/sub/sub1" || a.Providers["singfleet_nodes"].Proxy != "DIRECT" || a.Providers["singfleet_nodes"].Override["additional-prefix"] != "ALICE" {
 		t.Fatal(a.Providers, b.Providers)
 	}
-	if !reflect.DeepEqual(a.Rules[:3], []string{"DOMAIN,panel.example,SingPlane 面板专线", "DOMAIN,sub.example,DIRECT", "DOMAIN,private.example,Private"}) || slices.Contains(a.Rules, "RULE-SET,cn_domain,DIRECT") || !reflect.DeepEqual(a.DNS.Filter[:2], []string{"DOMAIN,panel.example,fake-ip", "DOMAIN,private.example,real-ip"}) {
+	if !reflect.DeepEqual(a.Rules[:3], []string{"DOMAIN,panel.example,SingFleet 面板专线", "DOMAIN,sub.example,DIRECT", "DOMAIN,private.example,Private"}) || slices.Contains(a.Rules, "RULE-SET,cn_domain,DIRECT") || !reflect.DeepEqual(a.DNS.Filter[:2], []string{"DOMAIN,panel.example,fake-ip", "DOMAIN,private.example,real-ip"}) {
 		t.Fatal(a.Rules, a.DNS)
 	}
 	panel := a.Groups[len(a.Groups)-1]
-	if panel.Name != "SingPlane 面板专线" || !panel.Hidden || panel.Type != "fallback" || panel.Filter != "Japan" || !reflect.DeepEqual(panel.Use, []string{"singplane_nodes"}) {
+	if panel.Name != "SingFleet 面板专线" || !panel.Hidden || panel.Type != "fallback" || panel.Filter != "Japan" || !reflect.DeepEqual(panel.Use, []string{"singfleet_nodes"}) {
 		t.Fatal(panel)
 	}
 	for _, g := range a.Groups {
@@ -232,7 +232,7 @@ func TestMRSPreviewSecretsAndPanelIsolation(t *testing.T) {
 	cfg := service.DefaultGlobalMRSConfig()
 	cfg.ProxyProviders = []service.MRSProxyProvider{{Name: "airport", Enabled: true, URL: "https://external.test/path-secret?key=query-secret", HealthCheckURL: "https://external.test/ping?health-secret"}}
 	cfg.RuleProviders = []service.MRSRuleProvider{{Name: "rules", Enabled: true, URL: "https://rule-login@rules.test/path?rule-secret"}}
-	cfg.BuiltinProvider.HealthCheckURL = "https://health-login@health.test/?singplane-secret"
+	cfg.BuiltinProvider.HealthCheckURL = "https://health-login@health.test/?singfleet-secret"
 	keys := []string{"password", "obfs-password", "uuid", "private-key", "psk", "token", "auth", "Authorization", "Cookie", "Proxy-Authorization", "X-Api-Key"}
 	lines := []string{"type: direct", "nested:", "  - headers:"}
 	for _, k := range keys {
@@ -252,7 +252,7 @@ func TestMRSPreviewSecretsAndPanelIsolation(t *testing.T) {
 	reveal := false
 	req.RedactToken = &reveal
 	raw := preview()
-	secrets := []string{"path-secret", "query-secret", "rule-login", "rule-secret", "health-secret", "health-login", "singplane-secret"}
+	secrets := []string{"path-secret", "query-secret", "rule-login", "rule-secret", "health-secret", "health-login", "singfleet-secret"}
 	for _, k := range keys {
 		secrets = append(secrets, "secret-"+k+"-value")
 	}
@@ -282,7 +282,7 @@ func TestMRSPreviewSecretsAndPanelIsolation(t *testing.T) {
 		}
 		found := false
 		for _, g := range doc.Groups {
-			if g.Name != "SingPlane 面板专线" {
+			if g.Name != "SingFleet 面板专线" {
 				continue
 			}
 			found = true

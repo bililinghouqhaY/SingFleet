@@ -1,4 +1,4 @@
-module singplane/server
+module singfleet/server
 
 go 1.26.0
 

@@ -10,35 +10,35 @@ Usage: sh install-server.sh [--upgrade] [--release-base URL | --binary PATH] [op
        sh install-server.sh --uninstall [--purge] [--dry-run]
 
   --release-base URL     Directory containing release assets and SHA256SUMS.
-                         Defaults to SINGPLANE_RELEASE_BASE or the packaged URL.
+                         Defaults to SINGFLEET_RELEASE_BASE or the packaged URL.
                          HTTPS is required except for literal loopback test URLs.
   --binary PATH          Local binary with an adjacent release SHA256SUMS.
                          Offline installs need curl for the local health check.
   --skip-checksum        Trust a local --binary explicitly (development builds).
   --rp-id HOST           Private panel hostname for passkeys (default localhost).
   --rp-origins CSV       Browser origins (default https://HOST or http://localhost:3002).
-  --rp-name NAME         Passkey display name (default SingPlane).
+  --rp-name NAME         Passkey display name (default SingFleet).
   --listen ADDR          Host:port or [IPv6]:port (default 127.0.0.1:3002).
-  --data-dir DIR         Dedicated absolute directory (default /var/lib/singplane).
+  --data-dir DIR         Dedicated absolute directory (default /var/lib/singfleet).
   --install-script-url URL  HTTPS node installer on the configured subscription origin.
   --upgrade              Keep configuration and data. Back up and replace the binary,
                          restart, and restore the old binary on activation failure.
   --uninstall            Stop and disable the service, remove its definition and binaries.
-  --purge                Also delete /etc/singplane and /var/lib/singplane.
+  --purge                Also delete /etc/singfleet and /var/lib/singfleet.
                          Custom data directories and the service account are retained.
   --dry-run              Validate and preview without writes or downloads.
   -h, --help             Show this help.
 
 Examples (run as root, except for --dry-run):
   sh install-server.sh --release-base https://sub.example.com/downloads --rp-id dash.example.com
-  sh install-server.sh --upgrade --binary ./singplane-server-linux-amd64
+  sh install-server.sh --upgrade --binary ./singfleet-server-linux-amd64
   sh install-server.sh --dry-run --uninstall
 HELP
 }
 
-base=${SINGPLANE_RELEASE_BASE:-$release_base_default}
-binary= rp_id=localhost origins= rp_name=SingPlane listen=127.0.0.1:3002
-data=/var/lib/singplane script_url=
+base=${SINGFLEET_RELEASE_BASE:-$release_base_default}
+binary= rp_id=localhost origins= rp_name=SingFleet listen=127.0.0.1:3002
+data=/var/lib/singfleet script_url=
 mode=install dry=false purge=false skip=false explicit_base=false configure=false
 while [ "$#" -gt 0 ]; do
     option=$1
@@ -142,7 +142,7 @@ validate_data() {
     case "$data/" in *[!A-Za-z0-9_./-]*|*//*|*/../*|*/./*) die "Use a dedicated absolute --data-dir without spaces or traversal" ;; esac
     top=${data#/}; top=${top%%/*}
     case "$top" in home|root|tmp) die "Data directory conflicts with service isolation" ;; esac
-    case "$data" in /run/user|/run/user/*|/var/tmp|/var/tmp/*|/etc/singplane|/etc/singplane/*)
+    case "$data" in /run/user|/run/user/*|/var/tmp|/var/tmp/*|/etc/singfleet|/etc/singfleet/*)
         die "Data directory conflicts with service isolation or configuration" ;; /*) ;; *) die "Expected an absolute --data-dir" ;; esac
 }
 if [ "$mode" != uninstall ]; then
@@ -154,7 +154,7 @@ if [ "$mode" != uninstall ]; then
         case "$base" in *'?'*) die "--release-base must be a directory URL" ;; esac
         url_ok "$base" || die "Supply an HTTPS --release-base (HTTP requires loopback)"
     elif [ "$dry" = false ]; then
-        die "Supply --release-base, SINGPLANE_RELEASE_BASE, or --binary"
+        die "Supply --release-base, SINGFLEET_RELEASE_BASE, or --binary"
     fi
     if [ "$mode" = install ]; then
         case "$rp_id" in *:*|*'['*) die "Expected a hostname for --rp-id" ;; esac
@@ -177,10 +177,10 @@ if [ "$mode" != uninstall ]; then
     fi
 fi
 case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) die "Unsupported CPU architecture" ;; esac
-name=singplane-server
+name=singfleet-server
 asset=$name-linux-$arch
 bin=/usr/local/bin/$name
-conf=/etc/singplane
+conf=/etc/singfleet
 envfile=$conf/server.env
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null; then
     init=systemd; unit=/etc/systemd/system/$name.service
@@ -207,7 +207,7 @@ if [ "$dry" = true ]; then
     printf 'Dry run: %s on linux/%s using %s.\n' "$mode" "$arch" "$init"
     if [ "$mode" = uninstall ]; then
         echo "Stop and disable $name; remove its unit, $bin and $bin.bak."
-        if [ "$purge" = true ]; then echo "Delete $conf and /var/lib/singplane."; else echo "Preserve configuration and data."; fi
+        if [ "$purge" = true ]; then echo "Delete $conf and /var/lib/singfleet."; else echo "Preserve configuration and data."; fi
     else
         if [ -n "$binary" ]; then
             if [ "$skip" = false ]; then verify "$binary" "${binary%/*}/SHA256SUMS"; echo "Verified local $asset."; else echo "Use unchecked local development binary."; fi
@@ -243,7 +243,7 @@ trusted_dir() (
     done
 )
 trusted_dir /run
-lock=/run/singplane-server.install-lock
+lock=/run/singfleet-server.install-lock
 stage= rollback=false
 restart_service() {
     if [ "$init" = systemd ]; then systemctl restart "$name"
@@ -300,8 +300,8 @@ if [ "$mode" = uninstall ]; then
     fi
     rm -f "$bin" "$bin.bak"
     if [ "$purge" = true ]; then
-        [ ! -L /var/lib/singplane ] || die "Refusing to purge a symlinked data directory"
-        rm -rf "$conf" /var/lib/singplane
+        [ ! -L /var/lib/singfleet ] || die "Refusing to purge a symlinked data directory"
+        rm -rf "$conf" /var/lib/singfleet
         echo "Removed server, default data, and configuration. Custom data directories are retained."
     else
         echo "Removed server. Configuration, data, and the service account are retained."
@@ -330,15 +330,15 @@ env_value() {
 }
 if [ -f "$envfile" ]; then
     [ "$configure" = false ] || die "Existing $envfile takes precedence; edit it before reinstalling"
-    listen=$(env_value SINGPLANE_LISTEN)
-    [ -n "$listen" ] || listen=$(env_value SINGPLANE_LISTEN_ADDR)
+    listen=$(env_value SINGFLEET_LISTEN)
+    [ -n "$listen" ] || listen=$(env_value SINGFLEET_LISTEN_ADDR)
     listen=${listen:-127.0.0.1:3002}
     validate_listen
     if [ "$mode" = install ]; then
-        database=$(env_value SINGPLANE_DB_PATH)
-        case "$database" in /*) data=${database%/*} ;; ''|singplane.db) ;; *) die "Set an absolute SINGPLANE_DB_PATH in $envfile" ;; esac
+        database=$(env_value SINGFLEET_DB_PATH)
+        case "$database" in /*) data=${database%/*} ;; ''|singfleet.db) ;; *) die "Set an absolute SINGFLEET_DB_PATH in $envfile" ;; esac
         validate_data
-        rp_id=$(env_value SINGPLANE_RP_ID)
+        rp_id=$(env_value SINGFLEET_RP_ID)
     fi
 fi
 if ! command -v curl >/dev/null; then
@@ -351,7 +351,7 @@ if ! command -v curl >/dev/null; then
 fi
 if [ "$skip" = false ]; then command -v sha256sum >/dev/null || die "Install sha256sum before running this installer"; fi
 (umask 022; mkdir -p "${bin%/*}")
-stage=$(mktemp -d "${bin%/*}/.singplane-server.XXXXXXXX")
+stage=$(mktemp -d "${bin%/*}/.singfleet-server.XXXXXXXX")
 download() {
     set -- "$1" "$2" "$3" --proto '=https'
     case "$1" in http://*) set -- "$1" "$2" "$3" --proto '=http,https' --noproxy '*' ;; esac
@@ -386,30 +386,30 @@ fi
 trusted_dir "${data%/*}"
 [ ! -L "$data" ] || die "Refusing a symlinked data directory"
 if [ -e "$data" ]; then
-    [ -d "$data" ] && [ "$(stat -c %U "$data")" = singplane ] ||
-        die "Existing $data must be a dedicated directory owned by singplane"
+    [ -d "$data" ] && [ "$(stat -c %U "$data")" = singfleet ] ||
+        die "Existing $data must be a dedicated directory owned by singfleet"
 fi
-if ! getent group singplane >/dev/null; then
-    if command -v groupadd >/dev/null; then groupadd --system singplane
-    else addgroup -S singplane; fi
+if ! getent group singfleet >/dev/null; then
+    if command -v groupadd >/dev/null; then groupadd --system singfleet
+    else addgroup -S singfleet; fi
 fi
-if ! id -u singplane >/dev/null 2>&1; then
+if ! id -u singfleet >/dev/null 2>&1; then
     if command -v useradd >/dev/null; then
-        useradd --system --gid singplane --home-dir "$data" --no-create-home --shell /sbin/nologin singplane
+        useradd --system --gid singfleet --home-dir "$data" --no-create-home --shell /sbin/nologin singfleet
     else
-        adduser -S -D -H -G singplane -h "$data" -s /sbin/nologin singplane
+        adduser -S -D -H -G singfleet -h "$data" -s /sbin/nologin singfleet
     fi
 fi
-[ "$(id -u singplane)" != 0 ] && [ "$(id -g singplane)" != 0 ] && [ "$(id -gn singplane)" = singplane ] ||
-    die "Expected a non-root singplane account with primary group singplane"
+[ "$(id -u singfleet)" != 0 ] && [ "$(id -g singfleet)" != 0 ] && [ "$(id -gn singfleet)" = singfleet ] ||
+    die "Expected a non-root singfleet account with primary group singfleet"
 mkdir -p "$conf"
-chown root:singplane "$conf"
+chown root:singfleet "$conf"
 chmod 0750 "$conf"
 # Intermediate directories must be traversable by the unprivileged service.
 (umask 022; mkdir -p "${data%/*}/")
 if [ ! -d "$data" ]; then mkdir "$data"; fi
 chmod 0700 "$data"
-chown singplane:singplane "$data"
+chown singfleet:singfleet "$data"
 
 # Stage each configuration file on its destination filesystem before renaming it.
 publish() (
@@ -423,35 +423,35 @@ publish() (
 )
 if [ ! -f "$envfile" ]; then
     {
-        printf 'SINGPLANE_LISTEN=%s\nSINGPLANE_DB_PATH=%s/singplane.db\nSINGPLANE_RP_ID=%s\n' "$listen" "$data" "$rp_id"
-        printf 'SINGPLANE_RP_ORIGINS=%s\n' "$origins"
+        printf 'SINGFLEET_LISTEN=%s\nSINGFLEET_DB_PATH=%s/singfleet.db\nSINGFLEET_RP_ID=%s\n' "$listen" "$data" "$rp_id"
+        printf 'SINGFLEET_RP_ORIGINS=%s\n' "$origins"
         # Quote for both systemd EnvironmentFile and the OpenRC service shell.
-        printf 'SINGPLANE_RP_NAME="%s"\n' "$(printf '%s' "$rp_name" | sed 's/["\\$`]/\\&/g')"
+        printf 'SINGFLEET_RP_NAME="%s"\n' "$(printf '%s' "$rp_name" | sed 's/["\\$`]/\\&/g')"
         if [ -n "$script_url" ]; then
-            printf 'SINGPLANE_INSTALL_SCRIPT_URL="%s"\n' "$(printf '%s' "$script_url" | sed 's/["\\$`]/\\&/g')"
+            printf 'SINGFLEET_INSTALL_SCRIPT_URL="%s"\n' "$(printf '%s' "$script_url" | sed 's/["\\$`]/\\&/g')"
         fi
     } > "$stage/env"
-    publish "$stage/env" "$envfile" 0640 singplane
+    publish "$stage/env" "$envfile" 0640 singfleet
 else
-    chown root:singplane "$envfile"
+    chown root:singfleet "$envfile"
     chmod 0640 "$envfile"
 fi
 if [ "$init" = systemd ]; then
     {
         cat <<'UNIT'
 [Unit]
-Description=SingPlane server
+Description=SingFleet server
 After=network.target
 
 [Service]
 Type=simple
-# Create the dedicated account and root:singplane (0640) environment file first.
-User=singplane
-Group=singplane
-EnvironmentFile=/etc/singplane/server.env
-ExecStart=/usr/local/bin/singplane-server
+# Create the dedicated account and root:singfleet (0640) environment file first.
+User=singfleet
+Group=singfleet
+EnvironmentFile=/etc/singfleet/server.env
+ExecStart=/usr/local/bin/singfleet-server
 UNIT
-        if [ "$data" = /var/lib/singplane ]; then printf 'StateDirectory=singplane\nStateDirectoryMode=0700\n'; fi
+        if [ "$data" = /var/lib/singfleet ]; then printf 'StateDirectory=singfleet\nStateDirectoryMode=0700\n'; fi
         printf 'WorkingDirectory=%s\n' "$data"
         cat <<'UNIT'
 UMask=0077
@@ -476,12 +476,12 @@ UNIT
 else
     cat > "$stage/unit" <<'OPENRC'
 #!/sbin/openrc-run
-description="SingPlane server"
+description="SingFleet server"
 supervisor="supervise-daemon"
-command_user="singplane:singplane"
+command_user="singfleet:singfleet"
 # The service shell reads server.env after OpenRC drops privileges.
 command="/bin/sh"
-command_args="-c 'umask 077; set -a; . /etc/singplane/server.env && exec /usr/local/bin/singplane-server'"
+command_args="-c 'umask 077; set -a; . /etc/singfleet/server.env && exec /usr/local/bin/singfleet-server'"
 respawn_delay=5
 depend() { need net; }
 OPENRC

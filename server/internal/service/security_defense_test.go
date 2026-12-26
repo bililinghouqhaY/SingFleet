@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func defenseDB(t *testing.T) *sql.DB {

@@ -1,4 +1,4 @@
-name: Release SingPlane
+name: Release SingFleet
 on:
   workflow_dispatch:
     inputs:
@@ -52,7 +52,7 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Scan release sources
         env:
-          PRIVATE_PATTERNS: ${{ secrets.SINGPLANE_SANITIZE_PATTERNS }}
+          PRIVATE_PATTERNS: ${{ secrets.SINGFLEET_SANITIZE_PATTERNS }}
         run: sh scripts/check-sanitization.sh --denylist <(printf '%s\n' "$PRIVATE_PATTERNS")
         shell: bash
 
@@ -139,7 +139,7 @@ jobs:
         with:
           name: server
           path: |
-            dist/server/singplane-server-linux-*
+            dist/server/singfleet-server-linux-*
             dist/server/install-*.sh
           if-no-files-found: error
 
@@ -173,17 +173,17 @@ jobs:
           rustup toolchain install stable --profile minimal --target "$TARGET"
           export RUSTFLAGS="--remap-path-prefix=$HOME=/build/home --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/build/cargo --remap-path-prefix=$GITHUB_WORKSPACE=/build/src"
           cargo +stable build --locked --release --target "$TARGET"
-          bin="target/$TARGET/release/singplane-agent"
+          bin="target/$TARGET/release/singfleet-agent"
           headers=$(readelf -lWd "$bin")
           if grep -Eq '(^[[:space:]]*INTERP[[:space:]]|\(NEEDED\))' <<< "$headers"; then
             echo "Agent requires a dynamic loader or shared libraries" >&2
             exit 1
           fi
-          install -Dm755 "$bin" "../dist/singplane-agent-linux-$ARCH"
+          install -Dm755 "$bin" "../dist/singfleet-agent-linux-$ARCH"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: agent-${{ matrix.arch }}
-          path: dist/singplane-agent-linux-${{ matrix.arch }}
+          path: dist/singfleet-agent-linux-${{ matrix.arch }}
           if-no-files-found: error
 
   sing-box:
@@ -222,7 +222,7 @@ jobs:
     needs: [prepare, server, agent, sing-box]
     runs-on: ubuntu-24.04
     concurrency:
-      group: singplane-release-${{ needs.prepare.outputs.tag }}
+      group: singfleet-release-${{ needs.prepare.outputs.tag }}
       cancel-in-progress: false
     permissions:
       contents: write
@@ -246,12 +246,12 @@ jobs:
           [[ ${#files[@]} == 8 ]] || { echo "Expected eight assets, received ${#files[@]}" >&2; exit 1; }
           assets=(install-agent.sh install-server.sh)
           for arch in amd64 arm64; do
-            assets+=("singplane-server-linux-$arch" "singplane-agent-linux-$arch" "sing-box-v1.14.3-linux-$arch")
+            assets+=("singfleet-server-linux-$arch" "singfleet-agent-linux-$arch" "sing-box-v1.14.3-linux-$arch")
           done
           for file in "${assets[@]}"; do
             case $file in
               install-*.sh) max=$((1024 * 1024)) ;;
-              singplane-agent-*) max=$((20 * 1024 * 1024)) ;;
+              singfleet-agent-*) max=$((20 * 1024 * 1024)) ;;
               *) max=$((100 * 1024 * 1024)) ;;
             esac
             [[ -f $file && ! -L $file && -s $file && $(stat -c %s "$file") -le $max ]] || {

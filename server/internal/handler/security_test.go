@@ -14,8 +14,8 @@ func TestHeadersOriginAndRateLimits(t *testing.T) {
 	request := func(method, path, origin, ref string, session bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "https://panel.example"+path, nil)
 		if session {
-			secure := *c.cookies["singplane_session"]
-			secure.Name = "__Host-singplane_session"
+			secure := *c.cookies["singfleet_session"]
+			secure.Name = "__Host-singfleet_session"
 			r.AddCookie(&secure)
 		}
 		if origin != "" {

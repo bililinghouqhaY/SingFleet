@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 type transport func(*http.Request) (*http.Response, error)
@@ -31,7 +31,7 @@ func TestTelegramDeliveryAndDebounce(t *testing.T) {
 	if err := n.TestTelegram(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-messages; got != "SingPlane · 测试通知" {
+	if got := <-messages; got != "SingFleet · 测试通知" {
 		t.Fatal(got)
 	}
 	n.Notify(service.Alert{Key: "test-key", Message: "quota"})
@@ -46,7 +46,7 @@ func TestTelegramDeliveryAndDebounce(t *testing.T) {
 			t.Fatal("missing notification")
 		}
 	}
-	if !got["SingPlane · quota"] || !got["SingPlane · other quota"] {
+	if !got["SingFleet · quota"] || !got["SingFleet · other quota"] {
 		t.Fatal(got)
 	}
 }

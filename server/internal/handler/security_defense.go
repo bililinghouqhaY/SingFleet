@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 // The request middleware and admin endpoints must share the same guard for this database.

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 const ProbeSchemaSQL = `CREATE TABLE IF NOT EXISTS node_probe_results (

@@ -201,13 +201,13 @@ function addProxy() {
 <template>
   <div class="providers">
     <section v-if="!hideBuiltinPrefix" class="glass panel">
-      <header class="card-head"><h3 class="card-title"><Rss :size="17" />{{ variant === 'sub' ? 'SingPlane 内联节点' : 'SingPlane 订阅源' }}</h3></header>
+      <header class="card-head"><h3 class="card-title"><Rss :size="17" />{{ variant === 'sub' ? 'SingFleet 内联节点' : 'SingFleet 订阅源' }}</h3></header>
       <div v-if="mode === 'global' && builtinProvider" class="fields">
-        <label class="check-row span"><input type="checkbox" :checked="builtinProvider.enabled" @change="updateGlobal({ enabled: checked($event) })">{{ variant === 'sub' ? '在标准订阅中嵌入用户的 SingPlane 线路节点' : '启用订阅源' }}</label>
+        <label class="check-row span"><input type="checkbox" :checked="builtinProvider.enabled" @change="updateGlobal({ enabled: checked($event) })">{{ variant === 'sub' ? '在标准订阅中嵌入用户的 SingFleet 线路节点' : '启用订阅源' }}</label>
         <template v-if="variant !== 'sub'">
-          <label>名称<input :value="builtinProvider.name" placeholder="singplane_nodes" @input="updateGlobal({ name: textValue($event) })"></label>
+          <label>名称<input :value="builtinProvider.name" placeholder="singfleet_nodes" @input="updateGlobal({ name: textValue($event) })"></label>
         </template>
-        <label>节点前缀<input :value="builtinProvider.prefix" :placeholder="variant === 'sub' ? '留空则保持原线路名称' : 'SingPlane'" @input="updateGlobal({ prefix: textValue($event) })"></label>
+        <label>节点前缀<input :value="builtinProvider.prefix" :placeholder="variant === 'sub' ? '留空则保持原线路名称' : 'SingFleet'" @input="updateGlobal({ prefix: textValue($event) })"></label>
         <template v-if="variant !== 'sub'">
           <label>更新间隔（秒）<input type="number" min="1" :value="builtinProvider.interval" @input="updateGlobal({ interval: Number(textValue($event)) })"></label>
           <label>下载代理<input :value="builtinProvider.proxy" @input="updateGlobal({ proxy: textValue($event) })"></label>

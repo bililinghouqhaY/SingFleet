@@ -560,7 +560,7 @@ button.analytics-rank:hover { background: var(--hover); border-radius: 9px }
 .favorite-endpoint { justify-self: start; background: var(--hover); border-radius: 5px; color: var(--muted) }
 .rank-share { margin-left: auto }
 .rank-chevron { align-self: center; color: var(--quiet) }
-.region-flag { font-family: 'Apple Color Emoji', 'SingPlane Region Flags', 'Segoe UI', sans-serif }
+.region-flag { font-family: 'Apple Color Emoji', 'SingFleet Region Flags', 'Segoe UI', sans-serif }
 .analytics-dashboard .alert-list > div { flex-wrap: wrap }
 .analytics-dashboard .alert-list > div > div { min-width: 50px }
 .analytics-empty { padding: 18px 0; color: var(--muted); font-size: 13px }

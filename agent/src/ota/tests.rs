@@ -645,7 +645,7 @@ async fn failing_post_reload_health_check_atomically_restores_and_restarts_confi
 }
 
 fn signature(arch: &str, version: &str, digest: &str) -> String {
-    let message = format!("singplane-ota-v1\n{arch}\n{version}\n{digest}\n");
+    let message = format!("singfleet-ota-v1\n{arch}\n{version}\n{digest}\n");
     STANDARD.encode(signing_key().sign(message.as_bytes()).to_bytes())
 }
 
@@ -802,7 +802,7 @@ pub(crate) async fn mock_stats() -> Result<String> {
                             assert_eq!(query.patterns, ["user>>>"]);
                             queries.fetch_add(1, Ordering::SeqCst) as i64 + 1
                         } else {
-                            assert_eq!(query.pattern, "singplane-agent-health");
+                            assert_eq!(query.pattern, "singfleet-agent-health");
                             0
                         };
                         let reply = QueryStatsResponse {

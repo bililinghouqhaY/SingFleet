@@ -6,8 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"singplane/server/internal/db"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/service"
 	"slices"
 	"testing"
 	"time"
@@ -103,9 +103,9 @@ func TestManagedRelayDesiredState(t *testing.T) {
 			listen_port,client_host,client_port,relay_managed,relay_target_host)
 		VALUES(3,'TLS','anytls',1,2,'tls','tls',443,'relay.example',444,1,'2001:db8::1')`)
 	want := []service.RelayForward{
-		{ListenAddr: "::", ListenPort: 59425, Network: "tcp", Tag: "singplane-relay-1", TargetHost: "landing.example", TargetPort: 9443},
-		{ListenAddr: "::", ListenPort: 49568, Network: "udp", Tag: "singplane-relay-2", TargetHost: "landing.example", TargetPort: 8443},
-		{ListenAddr: "::", ListenPort: 444, Network: "tcp", Tag: "singplane-relay-3", TargetHost: "2001:db8::1", TargetPort: 443},
+		{ListenAddr: "::", ListenPort: 59425, Network: "tcp", Tag: "singfleet-relay-1", TargetHost: "landing.example", TargetPort: 9443},
+		{ListenAddr: "::", ListenPort: 49568, Network: "udp", Tag: "singfleet-relay-2", TargetHost: "landing.example", TargetPort: 8443},
+		{ListenAddr: "::", ListenPort: 444, Network: "tcp", Tag: "singfleet-relay-3", TargetHost: "2001:db8::1", TargetPort: 443},
 	}
 	state, activeHash := config(2)
 	if !slices.Equal(state.Relays, want) || len(state.Inbounds) != 0 || activeHash == emptyHash {

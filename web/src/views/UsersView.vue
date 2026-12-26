@@ -235,7 +235,7 @@ function action(u: User, op: 'delete' | 'rotate-token' | 'rotate-all' | 'reset-t
       op === 'delete' ? 'DELETE' : 'POST',
       isRotate ? { scope: op === 'rotate-all' ? 'all' : 'sub', expected_uid: u.uid } : undefined,
     )
-    if (isRotate) window.dispatchEvent(new Event('singplane-clear-secrets'))
+    if (isRotate) window.dispatchEvent(new Event('singfleet-clear-secrets'))
     await load()
   }, success)
 }

@@ -203,7 +203,7 @@ func TestUIAppearancePublicEndpoint(t *testing.T) {
 		t.Fatalf("expected exactly 4 appearance keys, got %d: %v", len(got), got)
 	}
 	checkFields(t, got, map[string]any{
-		"ui_site_name":     "SingPlane",
+		"ui_site_name":     "SingFleet",
 		"ui_site_subtitle": "网络控制台",
 		"ui_theme_accent":  "",
 		"ui_site_icon":     "layers",
@@ -253,7 +253,7 @@ func TestUIAppearancePublicEndpoint(t *testing.T) {
 	analyticsExec(t, d, `DELETE FROM system_settings WHERE key IN ('ui_site_name','ui_site_subtitle','ui_theme_accent','ui_site_icon')`)
 	fallback := jsonObject(t, anon.call("GET", "/api/v1/ui-appearance", "", 200))
 	checkFields(t, fallback, map[string]any{
-		"ui_site_name":     "SingPlane",
+		"ui_site_name":     "SingFleet",
 		"ui_site_subtitle": "网络控制台",
 		"ui_theme_accent":  "",
 		"ui_site_icon":     "layers",

@@ -138,7 +138,7 @@ func DefaultGlobalMRSConfig() MRSConfig {
 	dns.ProxyServerNameserver = []string{"https://dns.alidns.com/dns-query"}
 	dns.DirectNameserver = []string{"https://dns.alidns.com/dns-query"}
 	dns.Nameserver = []string{"https://cloudflare-dns.com/dns-query"}
-	c.BuiltinProvider = MRSBuiltinProvider{Enabled: true, Name: "singplane_nodes", Prefix: "SingPlane", Interval: 86400, HealthCheckURL: healthCheckURL, HealthCheckInterval: 300, Proxy: "DIRECT"}
+	c.BuiltinProvider = MRSBuiltinProvider{Enabled: true, Name: "singfleet_nodes", Prefix: "SingFleet", Interval: 86400, HealthCheckURL: healthCheckURL, HealthCheckInterval: 300, Proxy: "DIRECT"}
 	choices := []string{"自动选择", "DIRECT"}
 	c.ProxyGroups = append(c.ProxyGroups, MRSProxyGroup{Name: "自动选择", Category: "base", Enabled: true, Type: "url-test", IncludeAll: true, URL: healthCheckURL, Interval: 300, Tolerance: 50, Proxies: []string{}, Use: []string{}})
 	for _, r := range [][2]string{{"香港", "(?i)香港|Hong Kong|HK"}, {"台湾", "(?i)台湾|Taiwan|TW"}, {"日本", "(?i)日本|Japan|JP"}, {"新加坡", "(?i)新加坡|Singapore|SG"}, {"美国", "(?i)美国|United States|US"}, {"德国", "(?i)德国|Germany|DE"}} {

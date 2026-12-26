@@ -69,7 +69,7 @@ const session = ref<AuthStatus>(),
   appearanceOpen = ref(false),
   signingOut = ref(false)
 const media = matchMedia('(prefers-color-scheme: dark)')
-const theme = ref(localStorage.getItem('singplane-theme') || 'system')
+const theme = ref(localStorage.getItem('singfleet-theme') || 'system')
 const themeOptions = [
   { id: 'system', label: '跟随系统', icon: Monitor },
   { id: 'light', label: '浅色', icon: Sun },
@@ -85,7 +85,7 @@ function applyTheme() {
 }
 function cycleTheme() {
   theme.value = themeOptions[(themeOptions.indexOf(selectedTheme.value) + 1) % 3].id
-  localStorage.setItem('singplane-theme', theme.value)
+  localStorage.setItem('singfleet-theme', theme.value)
   applyTheme()
 }
 applyTheme()
@@ -127,7 +127,7 @@ async function check(recovery = false) {
     if (request === statusRequest) checking.value = false
   }
 }
-const sessionKey = 'singplane-session-' + (adminMode ? 'admin' : 'member')
+const sessionKey = 'singfleet-session-' + (adminMode ? 'admin' : 'member')
 function signalSession(change: 'login' | 'logout') {
   localStorage.setItem(sessionKey, change + ':' + crypto.randomUUID())
 }
@@ -137,16 +137,16 @@ function loggedIn(recovery = false) {
 }
 function otherSessionChanged(event: StorageEvent) {
   if (event.key !== sessionKey && event.key !== null) return
-  window.dispatchEvent(new Event('singplane-session-ended'))
+  window.dispatchEvent(new Event('singfleet-session-ended'))
   if (event.newValue?.startsWith('login:')) void check()
 }
 async function logout() {
   signingOut.value = true
   notice.value = null
-  window.dispatchEvent(new Event('singplane-clear-secrets'))
+  window.dispatchEvent(new Event('singfleet-clear-secrets'))
   try {
     await api(adminMode ? 'auth/logout' : 'user-auth/logout', 'POST')
-    window.dispatchEvent(new Event('singplane-session-ended'))
+    window.dispatchEvent(new Event('singfleet-session-ended'))
     signalSession('logout')
   } catch (e) {
     notify(errorText(e), true)
@@ -186,9 +186,9 @@ onMounted(() => {
   check()
   window.addEventListener('hashchange', changeHash)
   media.addEventListener('change', applyTheme)
-  window.addEventListener('singplane-session-ended', endSession)
+  window.addEventListener('singfleet-session-ended', endSession)
   window.addEventListener('storage', otherSessionChanged)
-  window.addEventListener('singplane-enrollment-required', requireEnrollment)
+  window.addEventListener('singfleet-enrollment-required', requireEnrollment)
   window.addEventListener('keydown', keydown)
   document.addEventListener('visibilitychange', revalidateAdmin)
   window.addEventListener('pageshow', restored)
@@ -196,9 +196,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('hashchange', changeHash)
   media.removeEventListener('change', applyTheme)
-  window.removeEventListener('singplane-session-ended', endSession)
+  window.removeEventListener('singfleet-session-ended', endSession)
   window.removeEventListener('storage', otherSessionChanged)
-  window.removeEventListener('singplane-enrollment-required', requireEnrollment)
+  window.removeEventListener('singfleet-enrollment-required', requireEnrollment)
   window.removeEventListener('keydown', keydown)
   document.removeEventListener('visibilitychange', revalidateAdmin)
   window.removeEventListener('pageshow', restored)
@@ -321,7 +321,7 @@ onBeforeUnmount(() => {
     />
     <MemberPortal v-else :uid="member.user?.uid ?? ''" />
     <footer v-if="adminMode" class="auth-footer">
-      <ShieldCheck :size="15" /> {{ appearance.ui_site_name || 'SingPlane' }} 管理员入口 · <a href="/">成员入口</a>
+      <ShieldCheck :size="15" /> {{ appearance.ui_site_name || 'SingFleet' }} 管理员入口 · <a href="/">成员入口</a>
     </footer>
   </div>
   <Teleport to="body"

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func TestBoundedActiveClients(t *testing.T) {

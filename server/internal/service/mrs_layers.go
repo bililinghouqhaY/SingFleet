@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 var (

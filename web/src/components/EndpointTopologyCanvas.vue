@@ -36,7 +36,7 @@ interface Board {
   camera: { pan: Point; zoom: number; fit: boolean } | null
 }
 type Mode = 'relay' | 'direct'
-const storageKeys = { relay: 'singplane_topology_board_v4_relay', direct: 'singplane_topology_board_v4_direct' }
+const storageKeys = { relay: 'singfleet_topology_board_v4_relay', direct: 'singfleet_topology_board_v4_direct' }
 function emptyBoard(): Board {
   return { cards: [], edgeBindings: {}, groups: [], camera: null }
 }
@@ -65,7 +65,7 @@ const editingGroup = ref<string | null>(null)
 const groupTitle = ref('')
 const previewGroup = shallowRef<{ frame: Section; offset: Point; members: Set<string> } | null>(null)
 const groups = computed(() => board.value.groups.map(g => previewGroup.value?.frame.id === g.id ? previewGroup.value.frame : g))
-const dragFormat = 'application/x-singplane-physical-node'
+const dragFormat = 'application/x-singfleet-physical-node'
 const cardWidth = 244
 const cardHeight = 148
 const relayStep = 180

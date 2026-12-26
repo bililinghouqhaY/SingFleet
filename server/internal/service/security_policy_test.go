@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"testing"
 
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func TestSecurityPolicyLoad(t *testing.T) {

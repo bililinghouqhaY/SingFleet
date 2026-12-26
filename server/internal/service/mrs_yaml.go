@@ -145,9 +145,9 @@ func ParseMRSYAML(raw string) (MRSConfig, []string, error) {
 	boundBuiltin := false
 	for _, name := range slices.Sorted(maps.Keys(w.Providers)) {
 		p := w.Providers[name]
-		if strings.HasPrefix(strings.ToLower(name), "singplane") {
+		if strings.HasPrefix(strings.ToLower(name), "singfleet") {
 			if boundBuiltin {
-				warnings = append(warnings, "Additional SingPlane provider omitted: "+name)
+				warnings = append(warnings, "Additional SingFleet provider omitted: "+name)
 				continue
 			}
 			boundBuiltin = true
@@ -246,7 +246,7 @@ func ParseMRSYAML(raw string) (MRSConfig, []string, error) {
 	}
 	// YAML merges have already expanded these anchor definitions.
 	delete(original, "rule-anchor")
-	delete(original, "x-singplane-curated")
+	delete(original, "x-singfleet-curated")
 	warnings = append(warnings, unrepresented(original, represented, "")...)
 	if w.Mode != "" && w.Mode != "rule" {
 		warnings = append(warnings, "Imported profiles use rule mode")
@@ -652,7 +652,7 @@ func mrsDocument(c MRSConfig, providerURL string, redact bool) (map[string]any, 
 	}
 	if p := c.BuiltinProvider; p.Enabled {
 		if p.Name == "" {
-			return nil, errors.New("missing SingPlane provider name")
+			return nil, errors.New("missing SingFleet provider name")
 		}
 		w.Providers[p.Name] = yamlProvider{"http", providerURL, p.Interval, "DIRECT", providerHealth{true, previewURL(p.HealthCheckURL, redact), p.HealthCheckInterval}, providerOverride{p.Prefix}}
 	}
@@ -1190,7 +1190,7 @@ func unescapeYAMLAstralUnicode(s string) string {
 	return b.String()
 }
 
-// marshalMihomoYAML serializes a Mihomo document in a clean, human-readable SingPlane layout
+// marshalMihomoYAML serializes a Mihomo document in a clean, human-readable SingFleet layout
 // (2-space indent, logical section & field ordering, compact inline lists, blank lines between sections
 // and proxy-groups, raw UTF-8 emoji, and specificity-first key ordering in dns.*nameserver-policy so
 // exact hosts like sub.example.com are always emitted before wildcard suffixes (+.) and broad rules).

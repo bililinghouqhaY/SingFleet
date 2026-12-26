@@ -2,12 +2,12 @@ services:
   caddy:
     image: caddy:2-alpine
     depends_on:
-      singplane:
+      singfleet:
         condition: service_healthy
     environment:
-      SINGPLANE_PUBLIC_DOMAIN: ${SINGPLANE_PUBLIC_DOMAIN:-sub.example.com}
-      SINGPLANE_ADMIN_DOMAIN: ${SINGPLANE_ADMIN_DOMAIN:-dash.example.com}
-      SINGPLANE_ADMIN_CIDRS: ${SINGPLANE_ADMIN_CIDRS:-127.0.0.1/32}
+      SINGFLEET_PUBLIC_DOMAIN: ${SINGFLEET_PUBLIC_DOMAIN:-sub.example.com}
+      SINGFLEET_ADMIN_DOMAIN: ${SINGFLEET_ADMIN_DOMAIN:-dash.example.com}
+      SINGFLEET_ADMIN_CIDRS: ${SINGFLEET_ADMIN_CIDRS:-127.0.0.1/32}
     ports:
       - "80:80"
       - "443:443"

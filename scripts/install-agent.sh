@@ -1,10 +1,10 @@
 #!/bin/sh
 # As root: sh install-agent.sh --panel https://sub.example.com --token-file /run/secrets/node-token
-# SINGPLANE_NODE_TOKEN also accepts a token from the provisioning environment.
-# Optional: --base-config /etc/singplane-agent/base-stealth.json --ota-public-key HEX (32 bytes).
+# SINGFLEET_NODE_TOKEN also accepts a token from the provisioning environment.
+# Optional: --base-config /etc/singfleet-agent/base-stealth.json --ota-public-key HEX (32 bytes).
 # --release-base URL serves the agent, sing-box, optional realm and SHA256SUMS.
 # For an offline agent-only installation, use --binary PATH --skip-singbox.
-# Supply the release SHA256SUMS next to PATH, with its singplane-agent-linux-ARCH entry.
+# Supply the release SHA256SUMS next to PATH, with its singfleet-agent-linux-ARCH entry.
 set +x
 set +a
 unset token
@@ -13,9 +13,9 @@ umask 077
 die() { echo "$*" >&2; exit 1; }
 release_base_default=''
 panel=${PANEL_URL:-}
-token=${SINGPLANE_NODE_TOKEN:-${NODE_TOKEN:-}}
-unset SINGPLANE_NODE_TOKEN NODE_TOKEN
-base=${SINGPLANE_RELEASE_BASE:-$release_base_default}
+token=${SINGFLEET_NODE_TOKEN:-${NODE_TOKEN:-}}
+unset SINGFLEET_NODE_TOKEN NODE_TOKEN
+base=${SINGFLEET_RELEASE_BASE:-$release_base_default}
 binary=
 node_code=
 base_config=
@@ -31,8 +31,8 @@ Usage: sh install-agent.sh --panel-url URL --token-file PATH [options]
 
   --panel-url URL       Panel endpoint (aliases: --panel, --server; env: PANEL_URL).
   --token-file PATH     Read the node token from a protected file. Alternatively
-                        set SINGPLANE_NODE_TOKEN or use --node-token/--token VALUE.
-  --release-base URL    Release assets and SHA256SUMS (env: SINGPLANE_RELEASE_BASE).
+                        set SINGFLEET_NODE_TOKEN or use --node-token/--token VALUE.
+  --release-base URL    Release assets and SHA256SUMS (env: SINGFLEET_RELEASE_BASE).
   --binary PATH         Local agent; place the release SHA256SUMS beside it.
   --node-code CODE      Node identifier supplied by the panel.
   --base-config PATH    Base sing-box configuration on this node.
@@ -45,7 +45,7 @@ Usage: sh install-agent.sh --panel-url URL --token-file PATH [options]
 Examples (run as root):
   sh install-agent.sh --panel https://sub.example.com --token-file /run/secrets/node-token
   sh install-agent.sh --panel https://sub.example.com --token-file /run/secrets/node-token \
-      --binary ./singplane-agent-linux-amd64 --skip-singbox
+      --binary ./singfleet-agent-linux-amd64 --skip-singbox
 HELP
             exit 0 ;;
         --with-realm) with_realm=true; shift; continue ;;
@@ -92,7 +92,7 @@ case "$base" in
         ;;
 esac
 case "$version" in *[!0-9A-Za-z.+-]*) die "Invalid sing-box version" ;; esac
-[ -n "$token" ] || die "Supply SINGPLANE_NODE_TOKEN, --token-file, or --token"
+[ -n "$token" ] || die "Supply SINGFLEET_NODE_TOKEN, --token-file, or --token"
 case "$base_config" in ''|/*) ;; *) base_config=$(pwd -P)/$base_config ;; esac
 if [ -n "$ota_key" ]; then
     [ "${#ota_key}" -eq 64 ] || die "Expected a 64-digit hexadecimal --ota-public-key"
@@ -133,20 +133,20 @@ if command -v apk >/dev/null; then
     fi
     rm -f /var/cache/apk/* 2>/dev/null || echo "Some APK cache entries were retained" >&2
 fi
-mkdir -p /usr/local/bin /etc/singplane-agent /var/lib/singplane-agent /etc/logrotate.d
-chmod 700 /etc/singplane-agent /var/lib/singplane-agent
-TMPDIR=$(mktemp -d /etc/singplane-agent/.install.XXXXXXXX)
+mkdir -p /usr/local/bin /etc/singfleet-agent /var/lib/singfleet-agent /etc/logrotate.d
+chmod 700 /etc/singfleet-agent /var/lib/singfleet-agent
+TMPDIR=$(mktemp -d /etc/singfleet-agent/.install.XXXXXXXX)
 trap 'rm -rf "$TMPDIR"' EXIT
 work=$TMPDIR
 chmod 0700 "$TMPDIR"
-stage=$(mktemp -d /usr/local/bin/.singplane-install.XXXXXXXX)
+stage=$(mktemp -d /usr/local/bin/.singfleet-install.XXXXXXXX)
 trap 'rm -rf "$TMPDIR" "$stage"' EXIT
 chmod 0700 "$stage"
 trap 'exit 1' HUP INT TERM
-bin_tmp=$stage/singplane-agent
-cfg=/etc/singplane-agent/config.json
-bin=/usr/local/bin/singplane-agent
-asset=singplane-agent-linux-$arch
+bin_tmp=$stage/singfleet-agent
+cfg=/etc/singfleet-agent/config.json
+bin=/usr/local/bin/singfleet-agent
+asset=singfleet-agent-linux-$arch
 download() {
     url=$1 output=$2 limit=$3
     set -- --proto '=https'
@@ -406,10 +406,10 @@ rm -f "$work/node-token"
 chown 0:0 "$work/config.json"
 chmod 0600 "$work/config.json"
 if [ -f "$bin" ]; then cp -p "$bin" "$work/old-agent"; fi
-touch /var/log/singplane-agent.log
-chmod 600 /var/log/singplane-agent.log
+touch /var/log/singfleet-agent.log
+chmod 600 /var/log/singfleet-agent.log
 cat > "$work/logrotate" <<'ROTATE'
-/var/log/singplane-agent.log {
+/var/log/singfleet-agent.log {
     size 1M
     rotate 3
     compress
@@ -418,11 +418,11 @@ cat > "$work/logrotate" <<'ROTATE'
     copytruncate
 }
 ROTATE
-install_file 644 "$work/logrotate" /etc/logrotate.d/singplane-agent
+install_file 644 "$work/logrotate" /etc/logrotate.d/singfleet-agent
 if [ "$init" = systemd ]; then
     cat > "$work/service" <<'UNIT'
 [Unit]
-Description=SingPlane node agent
+Description=SingFleet node agent
 After=network-online.target
 Wants=network-online.target
 # Allow repeated crash restarts during OTA trial window so built-in .bak rollback triggers cleanly.
@@ -430,48 +430,48 @@ StartLimitIntervalSec=120
 StartLimitBurst=10
 
 [Service]
-ExecStart=/usr/local/bin/singplane-agent --config /etc/singplane-agent/config.json
+ExecStart=/usr/local/bin/singfleet-agent --config /etc/singfleet-agent/config.json
 Restart=on-failure
 RestartSec=5
 UMask=0077
-StandardOutput=append:/var/log/singplane-agent.log
+StandardOutput=append:/var/log/singfleet-agent.log
 StandardError=inherit
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-    install_file 644 "$work/service" /etc/systemd/system/singplane-agent.service
+    install_file 644 "$work/service" /etc/systemd/system/singfleet-agent.service
     systemctl daemon-reload
     systemctl enable --now logrotate.timer
-    systemctl enable singplane-agent
+    systemctl enable singfleet-agent
 else
     cat > "$work/service" <<'OPENRC'
 #!/sbin/openrc-run
-description="SingPlane node agent"
-command="/usr/local/bin/singplane-agent"
-command_args="--config /etc/singplane-agent/config.json"
+description="SingFleet node agent"
+command="/usr/local/bin/singfleet-agent"
+command_args="--config /etc/singfleet-agent/config.json"
 supervisor="supervise-daemon"
 respawn_delay=5
 respawn_max=10
 respawn_period=600
-output_log="/var/log/singplane-agent.log"
-error_log="/var/log/singplane-agent.log"
+output_log="/var/log/singfleet-agent.log"
+error_log="/var/log/singfleet-agent.log"
 depend() { need net; }
 OPENRC
-    install_file 755 "$work/service" /etc/init.d/singplane-agent
+    install_file 755 "$work/service" /etc/init.d/singfleet-agent
     if [ -x /etc/init.d/crond ]; then
         rc-update add crond default && { rc-service crond status >/dev/null 2>&1 || rc-service crond start; } ||
             echo "crond could not start; schedule logrotate separately" >&2
     fi
-    rc-update add singplane-agent default
+    rc-update add singfleet-agent default
 fi
 restart_agent() {
     if [ "$init" = systemd ]; then
-        systemctl restart singplane-agent && systemctl is-active --quiet singplane-agent
-    elif rc-service singplane-agent status >/dev/null 2>&1; then
-        rc-service singplane-agent restart
+        systemctl restart singfleet-agent && systemctl is-active --quiet singfleet-agent
+    elif rc-service singfleet-agent status >/dev/null 2>&1; then
+        rc-service singfleet-agent restart
     else
-        rc-service singplane-agent start
+        rc-service singfleet-agent start
     fi
 }
 activate_agent() {
@@ -484,9 +484,9 @@ if ! activate_agent; then
         restart_agent || echo 'Previous agent needs operator attention' >&2
     else
         rm -f "$bin"
-        if [ "$init" = systemd ]; then systemctl disable --now singplane-agent
-        else rc-update del singplane-agent default; fi
+        if [ "$init" = systemd ]; then systemctl disable --now singfleet-agent
+        else rc-update del singfleet-agent default; fi
     fi
     die "Agent activation failed"
 fi
-echo "Installed singplane-agent for linux/$arch ($init)"
+echo "Installed singfleet-agent for linux/$arch ($init)"

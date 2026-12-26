@@ -60,7 +60,7 @@ fn stats() -> String {
     "http://127.0.0.1:10085".into()
 }
 fn state_dir() -> PathBuf {
-    "/var/lib/singplane-agent".into()
+    "/var/lib/singfleet-agent".into()
 }
 fn default_true() -> bool {
     true
@@ -93,13 +93,13 @@ impl Config {
             Some(flag) if flag == "--config" => {
                 args.next().context("missing --config path")?.into()
             }
-            None => env::var_os("SINGPLANE_AGENT_CONFIG")
+            None => env::var_os("SINGFLEET_AGENT_CONFIG")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| "/etc/singplane-agent/config.json".into()),
-            _ => bail!("usage: singplane-agent [--config PATH | --version | -V]"),
+                .unwrap_or_else(|| "/etc/singfleet-agent/config.json".into()),
+            _ => bail!("usage: singfleet-agent [--config PATH | --version | -V]"),
         };
         if args.next().is_some() {
-            bail!("usage: singplane-agent [--config PATH | --version | -V]");
+            bail!("usage: singfleet-agent [--config PATH | --version | -V]");
         }
         let config: Self = serde_json::from_slice(
             &fs::read(&path).with_context(|| format!("read {}", path.display()))?,

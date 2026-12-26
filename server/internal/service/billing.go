@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 	"time"
 )
 

@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	"singplane/server/internal/db"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/service"
 )
 
 func TestUpgradeAgentRollout(t *testing.T) {
@@ -67,7 +67,7 @@ func TestUpgradeAgentRollout(t *testing.T) {
 		t.Fatal(err)
 	}
 	sig := func(arch string) string {
-		return base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte("singplane-agent-ota-v1\n"+arch+"\n1.2.0\n"+strings.ToLower(hash)+"\n")))
+		return base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte("singfleet-agent-ota-v1\n"+arch+"\n1.2.0\n"+strings.ToLower(hash)+"\n")))
 	}
 	const canary = "/nodes/1/upgrade-agent"
 	const fleet = "/nodes/upgrade-agent-all"

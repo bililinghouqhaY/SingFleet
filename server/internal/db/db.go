@@ -43,16 +43,16 @@ const Template = `dns:
   nameserver: [1.1.1.1, 8.8.8.8]
 proxies: []
 proxy-groups:
-  - name: SingPlane
+  - name: SingFleet
     type: select
     proxies: [DIRECT]
 rule-providers: {}
-rules: ['MATCH,SingPlane']
+rules: ['MATCH,SingFleet']
 `
 
 var Defaults = map[string]string{
 	"sub_domain": "", "panel_domain": "", "mrs_domain": "", "mrs_global_config": "",
-	"panel_proxy_group": "SingPlane 面板专线", "panel_node_filter": "(?i)panel|control|edge-1", "panel_group_hidden": "true",
+	"panel_proxy_group": "SingFleet 面板专线", "panel_node_filter": "(?i)panel|control|edge-1", "panel_group_hidden": "true",
 	"tg_bot_token": "", "tg_chat_id": "", "tg_enabled": "false", "clash_template_yaml": Template,
 	"sub_enable_ipv6": "false", "sub_enable_fakeip": "true", "sub_base_url": "https://sub.example.com",
 	"panel_base_url": "https://panel.example.com", "legacy_tier_tokens": "{}",
@@ -68,7 +68,7 @@ var Defaults = map[string]string{
 	"active_ip_window_minutes": "10", "active_ip_limit": "4",
 	"token_bruteforce_window_minutes": "10", "token_bruteforce_threshold": "25",
 	"auto_ban_minutes": "30", "hourly_traffic_spike_gb": "30",
-	"ui_site_name": "SingPlane", "ui_site_subtitle": "网络控制台",
+	"ui_site_name": "SingFleet", "ui_site_subtitle": "网络控制台",
 	"ui_theme_accent": "", "ui_site_icon": "layers", "ui_dashboard_layout": "",
 	"reality_allow_legacy_short_id": "true",
 }

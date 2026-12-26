@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 	"slices"
 	"strings"
 )
@@ -213,7 +213,7 @@ func Config(ctx context.Context, q db.Querier, node, now int64) (State, string, 
 		}
 		state.Relays = append(state.Relays, RelayForward{
 			ListenAddr: "::", ListenPort: int(listenPort), Network: network,
-			Tag: fmt.Sprintf("singplane-relay-%d", e["id"]), TargetHost: host, TargetPort: int(targetPort),
+			Tag: fmt.Sprintf("singfleet-relay-%d", e["id"]), TargetHost: host, TargetPort: int(targetPort),
 		})
 	}
 	return hashState(state)

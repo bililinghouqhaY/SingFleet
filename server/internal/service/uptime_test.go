@@ -5,7 +5,7 @@ import (
 	"math"
 	"testing"
 
-	"singplane/server/internal/service"
+	"singfleet/server/internal/service"
 )
 
 func TestUptimeSamplesAndWindows(t *testing.T) {

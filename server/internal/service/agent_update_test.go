@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 func TestOfferAgentUpdate(t *testing.T) {
@@ -56,7 +56,7 @@ func TestOfferAgentUpdate(t *testing.T) {
 			}
 			continue
 		}
-		wantURL := "https://sub.example.com/downloads/singplane-agent-" + c.version + "-linux-" + c.releaseArch
+		wantURL := "https://sub.example.com/downloads/singfleet-agent-" + c.version + "-linux-" + c.releaseArch
 		if u == nil || u.Version != c.version || u.SHA256 != strings.ToLower(sha) || u.Signature != sig || u.URL != wantURL {
 			t.Fatalf("%+v: wrong offer %+v", c, u)
 		}

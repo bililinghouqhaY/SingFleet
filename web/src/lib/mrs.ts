@@ -137,7 +137,7 @@ function redactValues(value: unknown): unknown {
   return value
 }
 
-// Older preview responses only redact the SingPlane token. Keep the displayed
+// Older preview responses only redact the SingFleet token. Keep the displayed
 // document and clipboard on the same sanitized representation.
 export function redactPreviewYaml(yaml: string): string {
   try {

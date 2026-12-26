@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/mod/semver"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 const AgentReleasesSchemaSQL = `CREATE TABLE IF NOT EXISTS agent_releases (
@@ -140,5 +140,5 @@ func OfferAgentUpdate(ctx context.Context, q db.Querier, arch, currentVersion, d
 	if !ValidSHA256(digest) || !ValidAgentSignature(signature) {
 		return nil, nil
 	}
-	return &AgentUpdate{Version: version, URL: strings.TrimRight(base, "/") + "/singplane-agent-" + version + "-linux-" + arch, SHA256: strings.ToLower(digest), Signature: signature}, nil
+	return &AgentUpdate{Version: version, URL: strings.TrimRight(base, "/") + "/singfleet-agent-" + version + "-linux-" + arch, SHA256: strings.ToLower(digest), Signature: signature}, nil
 }

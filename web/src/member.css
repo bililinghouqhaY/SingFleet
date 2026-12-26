@@ -291,12 +291,12 @@
 }
 /*! Twemoji Country Flags from TalkJS country-flag-emoji-polyfill. Unmodified Twemoji artwork by Twitter and contributors (https://twemoji.twitter.com/), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). */
 @font-face {
-  font-family: 'SingPlane Region Flags';
+  font-family: 'SingFleet Region Flags';
   src: url('./assets/TwemojiCountryFlags.woff2') format('woff2');
   font-display: swap;
   unicode-range: U+1F1E6-1F1FF;
 }
 .member-lines .flag {
-  font-family: 'Apple Color Emoji', 'SingPlane Region Flags', sans-serif;
+  font-family: 'Apple Color Emoji', 'SingFleet Region Flags', sans-serif;
   justify-content: center;
 }

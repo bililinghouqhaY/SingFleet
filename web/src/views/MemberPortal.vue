@@ -161,7 +161,7 @@ function restorePage(event: PageTransitionEvent) {
   }
 }
 onMounted(() => {
-  window.addEventListener('singplane-session-ended', endSession)
+  window.addEventListener('singfleet-session-ended', endSession)
   document.addEventListener('visibilitychange', revalidate)
   window.addEventListener('pagehide', clearProfile)
   window.addEventListener('pageshow', restorePage)
@@ -173,7 +173,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   endSession()
   window.clearInterval(timer)
-  window.removeEventListener('singplane-session-ended', endSession)
+  window.removeEventListener('singfleet-session-ended', endSession)
   document.removeEventListener('visibilitychange', revalidate)
   window.removeEventListener('pagehide', clearProfile)
   window.removeEventListener('pageshow', restorePage)

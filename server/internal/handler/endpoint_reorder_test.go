@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 func TestReorderEndpoints(t *testing.T) {

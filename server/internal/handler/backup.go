@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"singplane/server/internal/auth"
-	"singplane/server/internal/db"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/auth"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/service"
 )
 
 // Some consumers translate read failures to credential or decoding errors.
@@ -124,7 +124,7 @@ func (a *API) exportBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="singplane-backup-%s-%s.%s"`, scope, time.Now().UTC().Format("2006-01-02"), ext))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="singfleet-backup-%s-%s.%s"`, scope, time.Now().UTC().Format("2006-01-02"), ext))
 	w.Write(data)
 }
 

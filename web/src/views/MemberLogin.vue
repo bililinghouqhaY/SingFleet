@@ -58,7 +58,7 @@ async function submit() {
       /></span>
     </div>
     <div class="member-login-body">
-      <h1>{{ enroll ? '强制安全升级 · 绑定 Passkey / FIDO2' : 'SingPlane 成员入口' }}</h1>
+      <h1>{{ enroll ? '强制安全升级 · 绑定 Passkey / FIDO2' : 'SingFleet 成员入口' }}</h1>
       <p class="muted">
         {{
           enroll

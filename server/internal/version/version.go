@@ -1,4 +1,4 @@
-// Package version reports build information for singplane-server.
+// Package version reports build information for singfleet-server.
 package version
 
 import "strings"
@@ -20,7 +20,7 @@ func Label() string {
 
 // String returns the server name and version, with any available build details.
 func String() string {
-	name := "singplane-server " + Label()
+	name := "singfleet-server " + Label()
 	var details []string
 	if Commit != "none" && Commit != "" {
 		details = append(details, "commit "+Commit)

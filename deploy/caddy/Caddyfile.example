@@ -15,7 +15,7 @@
 	}
 }
 
-{$SINGPLANE_PUBLIC_DOMAIN:sub.example.com} {
+{$SINGFLEET_PUBLIC_DOMAIN:sub.example.com} {
 	import security_headers
 
 	# Match case exactly. Only the sync endpoint is public under /api/v1/agent/.
@@ -24,7 +24,7 @@
 		# Forward only when the upstream sees the same path as the matcher.
 		@noncanonical expression `{http.request.uri.path} != {re.public.0}`
 		respond @noncanonical 404
-		reverse_proxy singplane:3002 {
+		reverse_proxy singfleet:3002 {
 			header_up X-Real-IP {remote_host}
 		}
 	}
@@ -41,13 +41,13 @@
 	}
 }
 
-{$SINGPLANE_ADMIN_DOMAIN:dash.example.com} {
+{$SINGFLEET_ADMIN_DOMAIN:dash.example.com} {
 	import security_headers
 
 	# Allow only the direct peer addresses of authorized VPN clients or administrators.
-	@admin remote_ip {$SINGPLANE_ADMIN_CIDRS:127.0.0.1/32}
+	@admin remote_ip {$SINGFLEET_ADMIN_CIDRS:127.0.0.1/32}
 	handle @admin {
-		reverse_proxy singplane:3002 {
+		reverse_proxy singfleet:3002 {
 			header_up X-Real-IP {remote_host}
 		}
 	}

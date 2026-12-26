@@ -7,7 +7,7 @@ import (
 	"math"
 	"time"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 const healthyNode = "status='active' AND last_seen_at>0 AND ?-last_seen_at<=120 AND core_alive=1 AND last_error=''"

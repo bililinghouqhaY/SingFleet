@@ -4,7 +4,7 @@ import { appearance, findIconPreset, isSafeRasterIconDataUrl } from '../lib/appe
 
 const isCustomIcon = computed(() => isSafeRasterIconDataUrl(appearance.value.ui_site_icon))
 const presetIcon = computed(() => findIconPreset(appearance.value.ui_site_icon).component)
-const siteName = computed(() => appearance.value.ui_site_name || 'SingPlane')
+const siteName = computed(() => appearance.value.ui_site_name || 'SingFleet')
 </script>
 <template>
   <span class="brand"

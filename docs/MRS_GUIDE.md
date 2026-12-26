@@ -1,6 +1,6 @@
 # MRS 聚合订阅指南
 
-在 SingPlane 中，管理员可以给所有成员维护同一条分流规则，同时让每个人只看到自己套餐允许的节点。Mihomo 先用 `mrs_token` 取回完整 YAML 配置，再按配置里的 `singplane_nodes` 地址，用 `sub_token` 拉取成员自己的节点。MRS 格式的规则集由 YAML 中的 `rule-providers` 引用。
+在 SingFleet 中，管理员可以给所有成员维护同一条分流规则，同时让每个人只看到自己套餐允许的节点。Mihomo 先用 `mrs_token` 取回完整 YAML 配置，再按配置里的 `singfleet_nodes` 地址，用 `sub_token` 拉取成员自己的节点。MRS 格式的规则集由 YAML 中的 `rule-providers` 引用。
 
 ```mermaid
 sequenceDiagram
@@ -48,12 +48,12 @@ flowchart TB
     delta --> render["应用 node_prefix 与面板路由设置"]
     custom --> render
     render --> output["生成该成员的 Mihomo YAML"]
-    output -->|"启用 builtin_provider 时"| feed["singplane_nodes 指向该成员的节点订阅"]
+    output -->|"启用 builtin_provider 时"| feed["singfleet_nodes 指向该成员的节点订阅"]
 ```
 
 ## 建立可继承的全局基线
 
-打开 **MRS Studio → 全局模板**，配置 DNS、`proxy-groups`、`rule-providers` 和有序的 `rules`。在内置节点源设置中，`builtin_provider.name` 默认为 `singplane_nodes`，`builtin_provider.prefix` 默认为 `SingPlane`。前者供策略组通过 `use` 引用，后者加在节点显示名称前。成员级 `node_prefix` 可以覆盖显示前缀。
+打开 **MRS Studio → 全局模板**，配置 DNS、`proxy-groups`、`rule-providers` 和有序的 `rules`。在内置节点源设置中，`builtin_provider.name` 默认为 `singfleet_nodes`，`builtin_provider.prefix` 默认为 `SingFleet`。前者供策略组通过 `use` 引用，后者加在节点显示名称前。成员级 `node_prefix` 可以覆盖显示前缀。
 
 例如给文档站加入直连规则，将其放在兜底规则之前。下面的生成结果片段将其余流量交给引用内置节点源的策略组。
 
@@ -61,7 +61,7 @@ flowchart TB
 proxy-groups:
   - name: 默认出口
     type: select
-    use: [singplane_nodes]
+    use: [singfleet_nodes]
 rules:
   - DOMAIN,docs.example.com,DIRECT
   - MATCH,默认出口

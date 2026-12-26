@@ -123,7 +123,7 @@ function submit() {
 </script>
 
 <template>
-  <Modal :title="(node?.name || '全部节点') + ' · singplane-agent 升级'" :busy="busy" @close="emit('close')">
+  <Modal :title="(node?.name || '全部节点') + ' · singfleet-agent 升级'" :busy="busy" @close="emit('close')">
     <form @submit.prevent="submit">
       <p v-if="loadingReleases" class="muted" role="status">正在加载已签名版本…</p>
       <p v-else-if="releaseLoadFailed" class="muted" role="status">无法加载已签名版本，可输入已知版本或手动录入签名。</p>

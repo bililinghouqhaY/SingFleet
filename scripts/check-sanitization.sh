@@ -18,7 +18,7 @@ root = Path(sys.argv.pop(1)).resolve()
 parser = argparse.ArgumentParser(description="Scan tracked and non-ignored files for private data.")
 parser.add_argument("--check-version", action="store_true", help="only check the three release versions")
 parser.add_argument("--denylist", action="append", default=[], metavar="FILE",
-                    help="read case-insensitive regexes, one per line (also SINGPLANE_SANITIZE_DENYLIST)")
+                    help="read case-insensitive regexes, one per line (also SINGFLEET_SANITIZE_DENYLIST)")
 parser.add_argument("--pattern", action="append", default=[], metavar="REGEX")
 args = parser.parse_args()
 errors = 0
@@ -72,8 +72,8 @@ if args.check_version:
 
 patterns = list(args.pattern)
 lists = args.denylist.copy()
-if os.environ.get("SINGPLANE_SANITIZE_DENYLIST"):
-    lists.append(os.environ["SINGPLANE_SANITIZE_DENYLIST"])
+if os.environ.get("SINGFLEET_SANITIZE_DENYLIST"):
+    lists.append(os.environ["SINGFLEET_SANITIZE_DENYLIST"])
 for filename in lists:
     try:
         for line in Path(filename).read_text(encoding="utf-8-sig").splitlines():

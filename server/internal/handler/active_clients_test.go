@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"singplane/server/internal/db"
-	"singplane/server/internal/service"
+	"singfleet/server/internal/db"
+	"singfleet/server/internal/service"
 )
 
 func TestActiveDevicesResponseContract(t *testing.T) {

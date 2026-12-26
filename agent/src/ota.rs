@@ -98,7 +98,7 @@ impl CoreUpdate {
             .and_then(decode_fixed)
             .context("OTA signature verification failed: missing or malformed signature")?;
         let message = format!(
-            "singplane-ota-v1\n{}\n{}\n{}\n",
+            "singfleet-ota-v1\n{}\n{}\n{}\n",
             release_arch(),
             self.version,
             self.sha256

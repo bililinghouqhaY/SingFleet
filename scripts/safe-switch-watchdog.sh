@@ -6,7 +6,7 @@
 # SINGBOX_BIN and SINGBOX_WORKDIR can match nondefault service launch settings.
 set -eu
 umask 077
-lock=/run/singplane-singbox-switch
+lock=/run/singfleet-singbox-switch
 die() { echo "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "Run as root"
 
@@ -51,7 +51,7 @@ backup_file() {
 replace_file() (
     set -e
     src=$1 dest=$2 attrs=$3
-    staging=$(mktemp "${dest%/*}/.singplane-switch.XXXXXXXX") || exit 1
+    staging=$(mktemp "${dest%/*}/.singfleet-switch.XXXXXXXX") || exit 1
     trap 'rm -f "$staging"' EXIT
     read -r owner mode < "$attrs.attrs" &&
         cat "$src" > "$staging" && chown "$owner" "$staging" &&
@@ -182,8 +182,8 @@ trap cleanup_setup EXIT
 nonce=$(cat /proc/sys/kernel/random/uuid)
 operation=$lock/$nonce
 mkdir "$operation"
-mkdir -p /var/lib/singplane-switch
-work=$(mktemp -d /var/lib/singplane-switch/backup.XXXXXXXX)
+mkdir -p /var/lib/singfleet-switch
+work=$(mktemp -d /var/lib/singfleet-switch/backup.XXXXXXXX)
 printf '%s\n' "$work" > "$lock/backup"
 backup_file "$core" "$work/old-bin"
 backup_file "$config" "$work/old-config"

@@ -663,7 +663,7 @@ async function showPreview() {
             <summary>隐身面板与订阅地址</summary>
             <div class="form-grid">
               <label>隐身面板域名<input v-model.trim="global.panel_domain" placeholder="dash.example.com" /></label>
-              <label>面板专线分组名<input v-model.trim="global.panel_proxy_group" placeholder="SingPlane 面板专线" /></label>
+              <label>面板专线分组名<input v-model.trim="global.panel_proxy_group" placeholder="SingFleet 面板专线" /></label>
               <label>面板专线节点正则<input v-model="global.panel_node_filter" class="mono" spellcheck="false" placeholder="(?i)panel|control|edge-1" /></label>
             </div>
             <p>标准节点订阅 <code>https://{{ global.sub_domain || '{sub_domain}' }}/sub/{token}</code><br>
@@ -746,7 +746,7 @@ async function showPreview() {
                 <p v-else class="hint">暂无叠加层。点击右侧「新建叠加层」或顶部「抽为叠加层」，即可一次配置、勾选多人实时复用。</p>
               </section>
               <label v-if="scope === 'user' && user?.mode === 'custom' && tab === 'providers'" class="glass prefix">
-                此用户的 SingPlane 节点前缀<input v-model="user.node_prefix" />
+                此用户的 SingFleet 节点前缀<input v-model="user.node_prefix" />
               </label>
               <template v-if="full">
                 <MrsProvidersTab v-if="tab === 'providers'" :variant="variant" mode="global" v-model:builtin-provider="full.builtin_provider"

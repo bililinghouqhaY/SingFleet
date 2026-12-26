@@ -18,7 +18,7 @@ import (
 	"strconv"
 	"strings"
 
-	"singplane/server/internal/db"
+	"singfleet/server/internal/db"
 )
 
 var ErrSubscriptionFormat = errors.New("invalid subscription format")
@@ -51,8 +51,8 @@ func BuildSubscriptionLinks(baseURL, subToken string) map[string]string {
 	return map[string]string{
 		"sub_url": sub, "sub_singbox_url": singbox, "sub_base64_url": encoded, "sub_uri_url": sub + "?format=uri",
 		"clash_import_url":        "clash://install-config?url=" + url.QueryEscape(sub),
-		"singbox_import_url":      "sing-box://import-remote-profile?url=" + url.QueryEscape(singbox) + "#SingPlane",
-		"shadowrocket_import_url": "sub://" + base64.StdEncoding.EncodeToString([]byte(encoded)) + "?remarks=SingPlane",
+		"singbox_import_url":      "sing-box://import-remote-profile?url=" + url.QueryEscape(singbox) + "#SingFleet",
+		"shadowrocket_import_url": "sub://" + base64.StdEncoding.EncodeToString([]byte(encoded)) + "?remarks=SingFleet",
 	}
 }
 
@@ -67,7 +67,7 @@ func SubscriptionFormatted(ctx context.Context, d *sql.DB, token, format string,
 		if err != nil {
 			return result, err
 		}
-		sub.Headers.Set("Profile-Title", "SingPlane")
+		sub.Headers.Set("Profile-Title", "SingFleet")
 		return FormattedSubscription{sub.YAML, "text/yaml; charset=utf-8", sub.Headers}, nil
 	}
 	snap, err := loadStandardSubscription(ctx, d, token, now)
@@ -92,14 +92,14 @@ func SubscriptionFormatted(ctx context.Context, d *sql.DB, token, format string,
 		}
 		result.ContentType = "text/plain; charset=utf-8"
 	}
-	result.Headers = subscriptionHeaders("SingPlane-"+tier, user["upload_bytes"].(int64), user["download_bytes"].(int64), user["traffic_limit_bytes"].(int64), user["expire_at"].(int64))
-	result.Headers.Set("Profile-Title", "SingPlane")
+	result.Headers = subscriptionHeaders("SingFleet-"+tier, user["upload_bytes"].(int64), user["download_bytes"].(int64), user["traffic_limit_bytes"].(int64), user["expire_at"].(int64))
+	result.Headers.Set("Profile-Title", "SingFleet")
 	result.Headers.Set("Content-Type", result.ContentType)
 	ext := ".txt"
 	if format == "singbox" {
 		ext = ".json"
 	}
-	result.Headers.Set("Content-Disposition", "attachment; filename*=UTF-8''SingPlane-"+tier+ext)
+	result.Headers.Set("Content-Disposition", "attachment; filename*=UTF-8''SingFleet-"+tier+ext)
 	return result, err
 }
 
@@ -252,11 +252,11 @@ func singboxEndpoint(user, e db.Record, tag string) db.Record {
 }
 
 func singboxProfile(user db.Record, endpoints []db.Record, settings map[string]string) ([]byte, error) {
-	selector := db.Record{"type": "selector", "tag": "SingPlane"}
+	selector := db.Record{"type": "selector", "tag": "SingFleet"}
 	auto := db.Record{"type": "urltest", "tag": "auto", "url": healthCheckURL, "interval": "3m"}
 	outbounds := []db.Record{selector, auto}
 	names := make([]string, 0, len(endpoints))
-	used := map[string]bool{"SingPlane": true, "auto": true, "direct": true}
+	used := map[string]bool{"SingFleet": true, "auto": true, "direct": true}
 	for _, e := range endpoints {
 		name := e["name"].(string)
 		tag := name
@@ -299,6 +299,6 @@ func singboxProfile(user db.Record, endpoints []db.Record, settings map[string]s
 		"dns":       db.Record{"servers": []db.Record{{"type": "local", "tag": "local"}}},
 		"inbounds":  []db.Record{{"type": "mixed", "listen": "127.0.0.1", "listen_port": 7890}},
 		"outbounds": outbounds,
-		"route":     db.Record{"default_domain_resolver": "local", "final": "SingPlane", "rules": rules},
+		"route":     db.Record{"default_domain_resolver": "local", "final": "SingFleet", "rules": rules},
 	}, "", "  ")
 }

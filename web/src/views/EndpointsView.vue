@@ -24,7 +24,7 @@ const { data, loading, error, load } = useResource(
   },
   { endpoints: [] as Endpoint[], nodes: [] as PhysicalNode[] },
 )
-const viewModeKey = 'singplane_endpoints_view_mode'
+const viewModeKey = 'singfleet_endpoints_view_mode'
 function initialViewMode(): 'list' | 'workbench' {
   try {
     return localStorage.getItem(viewModeKey) === 'workbench' ? 'workbench' : 'list'

@@ -19,8 +19,8 @@ export function useSecretLifetime(clear: () => void) {
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('pagehide', invalidate)
       window.addEventListener('pageshow', onRestore)
-      window.addEventListener('singplane-clear-secrets', invalidate)
-      window.addEventListener('singplane-session-ended', invalidate)
+      window.addEventListener('singfleet-clear-secrets', invalidate)
+      window.addEventListener('singfleet-session-ended', invalidate)
     }
   })
   onBeforeUnmount(() => {
@@ -30,8 +30,8 @@ export function useSecretLifetime(clear: () => void) {
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('pagehide', invalidate)
       window.removeEventListener('pageshow', onRestore)
-      window.removeEventListener('singplane-clear-secrets', invalidate)
-      window.removeEventListener('singplane-session-ended', invalidate)
+      window.removeEventListener('singfleet-clear-secrets', invalidate)
+      window.removeEventListener('singfleet-session-ended', invalidate)
     }
   })
   function guard() {

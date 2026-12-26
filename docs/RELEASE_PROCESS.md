@@ -21,12 +21,12 @@
 | [agent/Cargo.toml](../agent/Cargo.toml) | `[package].version` 与根版本一致。Agent 的版本输出与节点上报取自 Cargo 包版本。 |
 | [web/package.json](../web/package.json) | 顶层 `version` 与根版本一致。修改包版本时同步 npm 和 Cargo 锁文件内的本项目版本条目，并检查锁文件差异。 |
 
-Go Server 在链接时写入版本。包路径为 `singplane/server/internal/version`。发行构建用 `-ldflags` 的三个 `-X` 参数分别写入 `Version`（无前缀版本号）、`Commit`（源提交哈希）和 `Date`（UTC 时间）。本地发行脚本默认用提交时间构造日期，也可显式给定 `SOURCE_DATE_EPOCH`。通过 `singplane-server --version` 检查实际构建信息。未注入元数据的开发构建显示 `dev`。[版本实现](../server/internal/version/) · [构建脚本](../scripts/build-release.sh)
+Go Server 在链接时写入版本。包路径为 `singfleet/server/internal/version`。发行构建用 `-ldflags` 的三个 `-X` 参数分别写入 `Version`（无前缀版本号）、`Commit`（源提交哈希）和 `Date`（UTC 时间）。本地发行脚本默认用提交时间构造日期，也可显式给定 `SOURCE_DATE_EPOCH`。通过 `singfleet-server --version` 检查实际构建信息。未注入元数据的开发构建显示 `dev`。[版本实现](../server/internal/version/) · [构建脚本](../scripts/build-release.sh)
 
 ## 发行清单
 
 1. **同步版本与日志。** 更新上述三个版本文件和对应锁文件。在 `[Unreleased]` 下保留仍未发布的条目，将已完成的变更移到 `## [X.Y.Z] - YYYY-MM-DD`，使用实际发行日期。标题中的版本号不含 `v`，并单独占一行，供自动化截取发行说明。[更新日志](../CHANGELOG.md)
-2. **核对版本与脱敏。** 从仓库根目录运行以下命令。脚本依赖 Python 3.11+。若维护者有私有禁用词表，可经 `SINGPLANE_SANITIZE_DENYLIST` 传入仓库外的文件路径。[脱敏检查](../scripts/check-sanitization.sh)
+2. **核对版本与脱敏。** 从仓库根目录运行以下命令。脚本依赖 Python 3.11+。若维护者有私有禁用词表，可经 `SINGFLEET_SANITIZE_DENYLIST` 传入仓库外的文件路径。[脱敏检查](../scripts/check-sanitization.sh)
 
    ```sh
    set -e
@@ -50,7 +50,7 @@ Go Server 在链接时写入版本。包路径为 `singplane/server/internal/ver
    (cd agent && cargo +stable test --locked)
    ```
 
-4. **构建或触发发行。** 本地构建完整资产时，安装两种架构的 musl target，并准备原生或交叉链接工具链（跨架构可用 Zig 与 cargo-zigbuild）。从干净的发行版本运行以下命令。脚本默认生成双架构 Server 与 Agent，`--with-singbox` 加入两个架构的内核。也可由维护者在已通过 CI 的发行提交上创建并推送 `vX.Y.Z` 标签，触发托管流水线。候选版使用带 `-rc.N` 的标签。[发行工作流](../.github/workflows/release-singplane.yml)
+4. **构建或触发发行。** 本地构建完整资产时，安装两种架构的 musl target，并准备原生或交叉链接工具链（跨架构可用 Zig 与 cargo-zigbuild）。从干净的发行版本运行以下命令。脚本默认生成双架构 Server 与 Agent，`--with-singbox` 加入两个架构的内核。也可由维护者在已通过 CI 的发行提交上创建并推送 `vX.Y.Z` 标签，触发托管流水线。候选版使用带 `-rc.N` 的标签。[发行工作流](../.github/workflows/release-singfleet.yml)
 
    ```sh
    rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
@@ -61,8 +61,8 @@ Go Server 在链接时写入版本。包路径为 `singplane/server/internal/ver
 
    | 产物 | 验收项 |
    | --- | --- |
-   | `singplane-server-linux-{amd64,arm64}` | 两个架构各有一个二进制。在对应架构运行 `--version` 核对标签和提交，启动后查看 `/healthz` 与双门户。 |
-   | `singplane-agent-linux-{amd64,arm64}` | 在对应架构运行 `--version` 与根版本比对，用 `readelf` 检查无动态加载器或共享库依赖。 |
+   | `singfleet-server-linux-{amd64,arm64}` | 两个架构各有一个二进制。在对应架构运行 `--version` 核对标签和提交，启动后查看 `/healthz` 与双门户。 |
+   | `singfleet-agent-linux-{amd64,arm64}` | 在对应架构运行 `--version` 与根版本比对，用 `readelf` 检查无动态加载器或共享库依赖。 |
    | `sing-box-v<内核版本>-linux-{amd64,arm64}` | 两个文件名中的版本均与固定的内核版本匹配。在对应架构运行 `version`，确认 `with_v2ray_api`。 |
    | `install-server.sh`、`install-agent.sh`、`SHA256SUMS` | 两个安装脚本可显示 `--help`，同目录清单包含所有分发的二进制和安装脚本，每个文件名只出现一次。 |
 

@@ -30,7 +30,7 @@ type MihomoValidation struct {
 
 const (
 	defaultMihomoBinPath     = "/usr/local/bin/mihomo"
-	defaultMihomoGeodataDir  = "/var/lib/singplane/mihomo-geodata"
+	defaultMihomoGeodataDir  = "/var/lib/singfleet/mihomo-geodata"
 	mihomoValidationTimeout  = 8 * time.Second
 	mihomoVersionTimeout     = 3 * time.Second
 	mihomoMaxConcurrentCheck = 4
@@ -56,7 +56,7 @@ type mihomoRuntimeConfig struct {
 }
 
 func resolveMihomoRuntime() mihomoRuntimeConfig {
-	for _, key := range []string{"SINGPLANE_MIHOMO_BIN", "MIHOMO_BIN"} {
+	for _, key := range []string{"SINGFLEET_MIHOMO_BIN", "MIHOMO_BIN"} {
 		if raw, ok := os.LookupEnv(key); ok {
 			v := strings.TrimSpace(raw)
 			switch strings.ToLower(v) {
@@ -83,7 +83,7 @@ func resolveMihomoRuntime() mihomoRuntimeConfig {
 }
 
 func resolveMihomoGeodataDir(binPath string) string {
-	if raw := strings.TrimSpace(os.Getenv("SINGPLANE_MIHOMO_GEODATA_DIR")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("SINGFLEET_MIHOMO_GEODATA_DIR")); raw != "" {
 		return raw
 	}
 	candidates := []string{
@@ -162,7 +162,7 @@ func ValidateMihomoYAML(ctx context.Context, rawYAML string) (MihomoValidation, 
 	}
 
 	ver := cachedMihomoVersion(cfg.bin)
-	dir, err := os.MkdirTemp("", "singplane-mihomo-check-*")
+	dir, err := os.MkdirTemp("", "singfleet-mihomo-check-*")
 	if err != nil {
 		return MihomoValidation{Enabled: true, OK: false, Version: ver, Error: "创建校验临时目录失败"}, fmt.Errorf("%w: create temp dir: %v", ErrMihomoValidation, err)
 	}
@@ -267,7 +267,7 @@ func prepareMihomoValidationYAML(rawYAML, dir string) ([]byte, error) {
 
 	if rawPP, ok := doc["proxy-providers"]; ok {
 		if ppMap, ok := rawPP.(map[string]any); ok && len(ppMap) > 0 {
-			stubProxies := "proxies:\n  - {name: singplane-validation-stub, type: direct}\n"
+			stubProxies := "proxies:\n  - {name: singfleet-validation-stub, type: direct}\n"
 			if err := os.WriteFile(filepath.Join(dir, "stub-proxies.yaml"), []byte(stubProxies), 0o600); err != nil {
 				return nil, err
 			}
