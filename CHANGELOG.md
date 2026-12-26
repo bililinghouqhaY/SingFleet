@@ -8,6 +8,21 @@
 
 - 继续扩展入站协议，候选包括 TUIC。
 
+## [1.3.1] - 2026-12-26
+
+### 安全（Security）
+
+- **完整备份强制加密与 Passkey 还原** · 导出或下载 `full` 范围备份/快照强制要求 ≥8 位口令并以 `AES-256-GCM` 加密（`.enc.json`），禁止明文下载；完整快照现包含管理员与成员 Passkey 凭据，恢复后自动清理失效会话与节点令牌缓存，并兼容旧版无 Passkey 备份的安全提示与回退。
+- **Agent 同步与 Cloudflare 边缘 IP 防误封加固** · 已认证的 `POST /api/v1/agent/sync` 节点通过内存令牌缓存绕过 IP 封禁过滤并切入独立 `node:<id>` 限流桶，免受限流与超大包误触发安全封禁；主动防御中心将 Cloudflare 官方边缘 IPv4/IPv6 网段纳入封禁豁免。
+- **中转路由私网与 IMDS 隔离加固** · 启用 `block_private_egress` 时，Agent 在放行托管中转（`singplane-relay-*`）直连前优先拦截回环、链路本地与云元数据地址（`127.0.0.0/8`、`169.254.0.0/16`、`100.100.100.200/32`、`fe80::/10`、`fd00:ec2::254/128` 等），常规代理流量继续全量禁止私网出站。
+- **Nginx 源站双向 TLS 模板** · [nginx.conf.example](scripts/nginx.conf.example) 补充可选的 Cloudflare Authenticated Origin Pulls（mTLS）注释模板，便于一键阻断绕过 CDN 直连 443 源站。
+
+### 改进（Changed）
+
+- **Agent OTA 试运行窗口与崩溃自动回滚** · `singplane-agent` 新增 OTA 试运行状态跟踪，首次同步成功自动转正，启动崩溃循环或连续同步失败则校验 `.bak` 摘要自动回滚并拉黑问题版本；[install-agent.sh](scripts/install-agent.sh) 为 systemd 单元补齐 `StartLimitIntervalSec=120` / `StartLimitBurst=10` 避免试运行窗口提前触发重启熔断。
+- **SQLite WAL 读写池分离与热路径瘦身** · 控制面为 SQLite 启用 `_txlock=immediate` 写连接与独立 8 连接只读 WAL 池（`mode=ro` + `query_only=ON`），订阅渲染、分析与安全概览走只读池；将历史表清理从节点同步热路径剥离至后台定时维护。
+- **发行流水线前置测试门禁** · [release-singplane.yml](.github/workflows/release-singplane.yml) 在构建 Server 与 Agent 双架构发行产物前新增 `test-server`、`test-agent`、`test-web` 自动化测试门禁。
+
 ## [1.3.0] - 2026-12-26
 
 ### 新增（Added）

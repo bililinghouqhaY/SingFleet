@@ -603,14 +603,34 @@ fn render(desired: &Desired, mut base: Value, access_log_path: Option<&Path>) ->
         // The operator's routes, including the explicit loopback panel route, run first.
         if policy.block_private_egress {
             rules.push(json!({"action":"resolve"}));
+        }
+        if !desired.relays.is_empty() {
+            let relay_tags: Vec<_> = desired.relays.iter().map(|relay| &relay.tag).collect();
+            if policy.block_private_egress {
+                // Guard admin-configured relay domains against DNS rebinding toward loopback,
+                // link-local, or cloud IMDS endpoints while allowing RFC1918 and CGNAT
+                // (100.64.0.0/10) private/mesh relay targets.
+                rules.push(json!({
+                    "inbound": relay_tags,
+                    "ip_cidr": [
+                        "127.0.0.0/8",
+                        "0.0.0.0/8",
+                        "169.254.0.0/16",
+                        "100.100.100.200/32",
+                        "::1/128",
+                        "fe80::/10",
+                        "fd00:ec2::254/128"
+                    ],
+                    "action": "reject"
+                }));
+            }
+            rules.push(json!({"inbound":relay_tags,"outbound":"direct"}));
+        }
+        if policy.block_private_egress {
             rules.push(json!({"ip_is_private":true,"action":"reject"}));
             rules.push(
                 json!({"ip_cidr":["169.254.0.0/16","100.64.0.0/10","fe80::/10"],"action":"reject"}),
             );
-        }
-        if !desired.relays.is_empty() {
-            let relay_tags: Vec<_> = desired.relays.iter().map(|relay| &relay.tag).collect();
-            rules.push(json!({"inbound":relay_tags,"outbound":"direct"}));
         }
         if policy.block_bt_egress {
             // A port- or TLS-specific sniff cannot detect BitTorrent on other traffic.
@@ -1439,9 +1459,22 @@ mod tests {
                 .unwrap_or_default();
             expected.extend([
                 json!({"action":"resolve"}),
+                json!({
+                    "inbound":["singplane-relay-1","singplane-relay-2","singplane-relay-3"],
+                    "ip_cidr":[
+                        "127.0.0.0/8",
+                        "0.0.0.0/8",
+                        "169.254.0.0/16",
+                        "100.100.100.200/32",
+                        "::1/128",
+                        "fe80::/10",
+                        "fd00:ec2::254/128"
+                    ],
+                    "action":"reject"
+                }),
+                json!({"inbound":["singplane-relay-1","singplane-relay-2","singplane-relay-3"],"outbound":"direct"}),
                 json!({"ip_is_private":true,"action":"reject"}),
                 json!({"ip_cidr":["169.254.0.0/16","100.64.0.0/10","fe80::/10"],"action":"reject"}),
-                json!({"inbound":["singplane-relay-1","singplane-relay-2","singplane-relay-3"],"outbound":"direct"}),
                 json!({"action":"sniff"}),
                 json!({"protocol":["bittorrent"],"action":"reject"}),
                 json!({"port":[25,465,587,2525],"action":"reject"})
@@ -1450,6 +1483,133 @@ mod tests {
             assert_eq!(result["log"]["output"], ACCESS_LOG);
             assert_eq!(result["route"]["rules"], json!(expected));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn relay_allows_private_and_cgnat_targets_while_blocking_imds_and_regular_proxy_private_egress()
+    -> Result<()> {
+        let mut desired = desired(json!([{
+            "protocol":"vless","tag":"in-vless","listen":"::","listen_port":443,
+            "tls_sni":"cdn.example","reality_handshake_server":"cdn.example",
+            "reality_private_key":"priv","reality_short_id":"a1b2",
+            "users":[{"uid":"u1","uuid":"11111111-1111-4111-8111-111111111111"}]
+        }]));
+        desired.relays = vec![
+            RelayForward {
+                tag: "singplane-relay-mesh".into(),
+                listen_addr: "::".into(),
+                listen_port: 8443,
+                network: "tcp".into(),
+                target_host: "100.64.10.2".into(),
+                target_port: 443,
+            },
+            RelayForward {
+                tag: "singplane-relay-lan".into(),
+                listen_addr: "::".into(),
+                listen_port: 8444,
+                network: "tcp".into(),
+                target_host: "10.10.10.5".into(),
+                target_port: 443,
+            },
+        ];
+        desired.security_policy.block_private_egress = true;
+        let rendered = render(&desired, json!({}))?;
+        let rules = rendered["route"]["rules"].as_array().unwrap();
+
+        // Simulate sing-box first-match evaluation for a given (inbound, resolved_ip).
+        let eval = |inbound: &str, ip: std::net::IpAddr| -> &'static str {
+            for rule in rules {
+                if rule.get("action").and_then(|v| v.as_str()) == Some("resolve") {
+                    continue;
+                }
+                if let Some(inbounds) = rule.get("inbound").and_then(|v| v.as_array()) {
+                    if !inbounds.iter().any(|v| v.as_str() == Some(inbound)) {
+                        continue;
+                    }
+                }
+                if rule.get("ip_is_private").and_then(|v| v.as_bool()) == Some(true) {
+                    let is_private = match ip {
+                        std::net::IpAddr::V4(v4) => {
+                            v4.is_private() || v4.is_loopback() || v4.is_link_local()
+                        }
+                        std::net::IpAddr::V6(v6) => {
+                            v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00
+                        }
+                    };
+                    if !is_private {
+                        continue;
+                    }
+                }
+                if let Some(cidrs) = rule.get("ip_cidr").and_then(|v| v.as_array()) {
+                    let matched = cidrs.iter().filter_map(|v| v.as_str()).any(|cidr| {
+                        let (net, bits) = cidr.split_once('/').unwrap();
+                        let prefix: u32 = bits.parse().unwrap();
+                        match (net.parse::<std::net::IpAddr>().unwrap(), ip) {
+                            (std::net::IpAddr::V4(n), std::net::IpAddr::V4(a)) => {
+                                let mask = if prefix == 0 { 0 } else { !0u32 << (32 - prefix) };
+                                (u32::from(n) & mask) == (u32::from(a) & mask)
+                            }
+                            (std::net::IpAddr::V6(n), std::net::IpAddr::V6(a)) => {
+                                let mask = if prefix == 0 { 0 } else { !0u128 << (128 - prefix) };
+                                (u128::from(n) & mask) == (u128::from(a) & mask)
+                            }
+                            _ => false,
+                        }
+                    });
+                    if !matched {
+                        continue;
+                    }
+                }
+                if rule.get("action").and_then(|v| v.as_str()) == Some("reject") {
+                    return "reject";
+                }
+                if rule.get("outbound").and_then(|v| v.as_str()) == Some("direct") {
+                    return "direct";
+                }
+            }
+            "direct"
+        };
+
+        // Managed relays allow CGNAT (100.64.x.x) and RFC1918 (10.x.x.x) targets.
+        assert_eq!(
+            eval("singplane-relay-mesh", "100.64.10.2".parse().unwrap()),
+            "direct"
+        );
+        assert_eq!(
+            eval("singplane-relay-lan", "10.10.10.5".parse().unwrap()),
+            "direct"
+        );
+        // Managed relays still reject loopback and cloud IMDS endpoints.
+        assert_eq!(
+            eval("singplane-relay-mesh", "127.0.0.1".parse().unwrap()),
+            "reject"
+        );
+        assert_eq!(
+            eval("singplane-relay-mesh", "169.254.169.254".parse().unwrap()),
+            "reject"
+        );
+        assert_eq!(
+            eval("singplane-relay-mesh", "100.100.100.200".parse().unwrap()),
+            "reject"
+        );
+        assert_eq!(
+            eval("singplane-relay-mesh", "::1".parse().unwrap()),
+            "reject"
+        );
+        assert_eq!(
+            eval("singplane-relay-mesh", "fd00:ec2::254".parse().unwrap()),
+            "reject"
+        );
+        // Regular proxy users remain blocked from RFC1918, CGNAT, loopback, and IMDS.
+        assert_eq!(eval("in-vless", "10.10.10.5".parse().unwrap()), "reject");
+        assert_eq!(eval("in-vless", "100.64.10.2".parse().unwrap()), "reject");
+        assert_eq!(eval("in-vless", "127.0.0.1".parse().unwrap()), "reject");
+        assert_eq!(
+            eval("in-vless", "169.254.169.254".parse().unwrap()),
+            "reject"
+        );
+        assert_eq!(eval("in-vless", "203.0.113.10".parse().unwrap()), "direct");
         Ok(())
     }
 

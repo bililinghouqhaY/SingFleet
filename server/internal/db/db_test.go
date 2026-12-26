@@ -250,3 +250,48 @@ func TestSchemaPragmasAndFirstBoot(t *testing.T) {
 		t.Fatal("repeated initial credential")
 	}
 }
+
+func TestSQLiteReadWritePoolSeparation(t *testing.T) {
+	if memRO, err := db.OpenReadOnly(":memory:"); err != nil || memRO != nil {
+		t.Fatalf("OpenReadOnly(:memory:) = %v, %v; want nil, nil", memRO, err)
+	}
+	path := filepath.Join(t.TempDir(), "rwsplit.db")
+	writeDB, err := db.Open(path, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writeDB.Close()
+
+	readDB, err := db.OpenReadOnly(path)
+	if err != nil || readDB == nil {
+		t.Fatalf("OpenReadOnly failed: db=%v err=%v", readDB, err)
+	}
+	defer readDB.Close()
+
+	// Writes on the read-only pool must be rejected by SQLite query_only / mode=ro.
+	if _, err := readDB.Exec("INSERT INTO system_settings(key,value) VALUES('ro_test','1')"); err == nil {
+		t.Fatal("expected write on read-only pool to fail")
+	}
+
+	// An open write transaction on writeDB must NOT block concurrent reads on readDB (WAL).
+	tx, err := writeDB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("INSERT OR REPLACE INTO system_settings(key,value) VALUES('wal_probe','uncommitted')"); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	var count int
+	if err := readDB.QueryRow("SELECT count(*) FROM system_settings").Scan(&count); err != nil || count == 0 {
+		tx.Rollback()
+		t.Fatalf("concurrent read on readDB during open write tx failed: count=%d err=%v", count, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var probe string
+	if err := readDB.QueryRow("SELECT value FROM system_settings WHERE key='wal_probe'").Scan(&probe); err != nil || probe != "uncommitted" {
+		t.Fatalf("readDB did not observe committed write: val=%q err=%v", probe, err)
+	}
+}

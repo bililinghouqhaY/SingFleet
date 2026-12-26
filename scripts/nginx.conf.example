@@ -12,6 +12,12 @@ server {
     ssl_certificate_key /etc/nginx/ssl/sub.example.com/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
 
+    # Optional: Cloudflare Authenticated Origin Pulls (mTLS) to block direct-to-origin bypass on :443.
+    # Place Cloudflare's official origin-pull CA PEM at /etc/nginx/ssl/cloudflare-origin-pull-ca.pem
+    # and enable Authenticated Origin Pulls in Cloudflare before uncommenting and reloading Nginx.
+    # ssl_client_certificate /etc/nginx/ssl/cloudflare-origin-pull-ca.pem;
+    # ssl_verify_client on;
+
     # Subscription paths contain bearer tokens. Keep request targets out of logs.
     access_log off;
     error_log /var/log/nginx/error.log crit;

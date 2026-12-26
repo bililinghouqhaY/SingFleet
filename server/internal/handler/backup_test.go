@@ -77,23 +77,19 @@ func TestBackupFullRoundTrip(t *testing.T) {
 	if len(list) != 1 {
 		t.Fatal(list)
 	}
-	file := c.call("POST", backups+"/export", `{"snapshot_id":1}`, 200)
-	if file.Header().Get("Content-Type") != "application/gzip" || !strings.Contains(file.Header().Get("Content-Disposition"), ".json.gz") {
+	// Plaintext external export of a full backup must be rejected.
+	c.call("POST", backups+"/export", `{"snapshot_id":1}`, 400)
+	c.call("POST", backups+"/export", `{}`, 400)
+	file := c.call("POST", backups+"/export", `{"snapshot_id":1,"passphrase":"full-export-pass"}`, 200)
+	if file.Header().Get("Content-Type") != "application/octet-stream" || !strings.Contains(file.Header().Get("Content-Disposition"), ".enc.json") {
 		t.Fatal(file.Header())
 	}
-	gz := file.Body.Bytes()
-	plain := gunzipBackup(t, gz)
-	if bytes.Contains(plain, []byte("admin-only-secret")) || bytes.Contains(plain, []byte("admin-key-secret")) {
-		t.Fatal("admin data in export")
+	enc := file.Body.Bytes()
+	info := jsonObject(t, c.call("POST", backups+"/inspect", backupInput(t, enc, "full-export-pass"), 200))
+	if info["sha256"] != s["sha256"] || info["valid"] != true || info["format_version"] != "singplane-backup-v1" || info["encrypted"] != true {
+		t.Fatal(info)
 	}
-	for _, data := range [][]byte{gz, plain} {
-		info := jsonObject(t, c.call("POST", backups+"/inspect", backupInput(t, data, ""), 200))
-		if info["sha256"] != s["sha256"] || info["valid"] != true || info["format_version"] != "singplane-backup-v1" {
-			t.Fatal(info)
-		}
-	}
-	// Transfer numeric IDs while keeping the original UID. Enroll a passkey
-	// after the snapshot, then verify that restore keeps this local binding.
+	// Mutate users, passkeys, admins, nodes, endpoints, and settings after snapshot #1.
 	backupExec(t, d, `DELETE FROM user_mrs_configs;
  UPDATE users SET id=20,username='changed',upload_bytes=0 WHERE id=1;
  INSERT INTO user_passkey_credentials(id,user_id,name,credential_json) VALUES('user-key',20,'User','user-key-secret');
@@ -108,24 +104,26 @@ func TestBackupFullRoundTrip(t *testing.T) {
 		t.Fatal(result)
 	}
 	for stmt, want := range map[string]string{
-		"SELECT id FROM users WHERE username='alice'":                                       "20",
-		"SELECT upload_bytes FROM users WHERE id=20":                                        "9007199254740993",
-		"SELECT node_prefix FROM user_mrs_configs WHERE user_id=20":                         "saved",
-		"SELECT user_id||credential_json FROM user_passkey_credentials WHERE id='user-key'": "20user-key-secret",
-		"SELECT display_name||recovery_token_hash FROM admins WHERE id=2":                   "Currentadmin-only-secret",
-		"SELECT name||credential_json FROM passkey_credentials WHERE id='admin-key'":        "Current keyadmin-key-secret",
-		"SELECT e.name||n.code FROM endpoints e JOIN nodes n ON e.physical_node_id=n.id":    "SGsg",
-		"SELECT sha256 FROM singbox_releases":                                               "hash",
-		"SELECT sort_order FROM nodes WHERE id=1":                                           "30",
-		"SELECT count(*) FROM system_settings WHERE key='after_snapshot'":                   "0",
+		"SELECT id FROM users WHERE username='alice'":                                    "20",
+		"SELECT upload_bytes FROM users WHERE id=20":                                     "9007199254740993",
+		"SELECT node_prefix FROM user_mrs_configs WHERE user_id=20":                      "saved",
+		"SELECT count(*) FROM user_passkey_credentials WHERE id='user-key'":              "0",
+		"SELECT display_name||recovery_token_hash FROM admins WHERE id=2":                "Otheradmin-only-secret",
+		"SELECT name||credential_json FROM passkey_credentials WHERE id='admin-key'":     "Adminadmin-key-secret",
+		"SELECT e.name||n.code FROM endpoints e JOIN nodes n ON e.physical_node_id=n.id": "SGsg",
+		"SELECT sha256 FROM singbox_releases":                                            "hash",
+		"SELECT sort_order FROM nodes WHERE id=1":                                        "30",
+		"SELECT count(*) FROM system_settings WHERE key='after_snapshot'":                "0",
 	} {
 		backupValue(t, d, stmt, want)
 	}
-	safety := c.call("POST", backups+"/export", `{"snapshot_id":2}`, 200)
-	if !bytes.Contains(gunzipBackup(t, safety.Body.Bytes()), []byte("after_snapshot")) {
-		t.Fatal("pre-restore snapshot did not capture preceding state")
+	safety := c.call("POST", backups+"/export", `{"snapshot_id":2,"passphrase":"safety-pass"}`, 200)
+	safetyB, _, err := service.DecodeBackup(t.Context(), safety.Body.Bytes(), "safety-pass")
+	if err != nil || safetyB.Settings["after_snapshot"] != "changed" {
+		t.Fatalf("pre-restore snapshot did not capture preceding state: %v", err)
 	}
-	c.call("POST", backups+"/import", backupImport(t, plain, "full"), 200)
+	encImport := string(encodeJSON(t, map[string]any{"data_base64": enc, "confirm": true, "scope": "full", "passphrase": "full-export-pass"}))
+	c.call("POST", backups+"/import", encImport, 200)
 	c.call("DELETE", backups+"/snapshots/1", "", 200)
 	c.call("DELETE", backups+"/snapshots/1", "", 404)
 }
@@ -134,13 +132,21 @@ func TestBackupLegacyNodeSortOrder(t *testing.T) {
 	c, d, token := setup(t)
 	login(c, token)
 	c.call("POST", "/api/v1/admin/nodes", `{"code":"sg","name":"Singapore","sort_order":20}`, 200)
-	plain := gunzipBackup(t, c.call("POST", backups+"/export", "{}", 200).Body.Bytes())
+	gz, _, err := service.ExportBackup(t.Context(), d, 0, "full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := gunzipBackup(t, gz)
 	var legacy service.Backup
 	decoder := json.NewDecoder(bytes.NewReader(plain))
 	decoder.UseNumber()
 	if err := decoder.Decode(&legacy); err != nil {
 		t.Fatal(err)
 	}
+	// Strip new full-scope fields to exercise legacy v1 compatibility.
+	legacy.Admins = nil
+	legacy.PasskeyCredentials = nil
+	legacy.UserPasskeyCredentials = nil
 	delete(legacy.Nodes[0], "sort_order")
 	delete(legacy.Settings, "panel_group_hidden")
 	legacy.Nodes[0]["last_tcp_conns"] = json.Number("9223372036854775807")
@@ -162,6 +168,7 @@ func TestBackupLegacyNodeSortOrder(t *testing.T) {
 func TestBackupEncryptedAndCorrupt(t *testing.T) {
 	c, d, token := setup(t)
 	login(c, token)
+	c.call("POST", backups+"/export", `{}`, 400)
 	c.call("POST", backups+"/export", `{"passphrase":"short"}`, 400)
 	file := c.call("POST", backups+"/export", `{"passphrase":"test-password"}`, 200)
 	if file.Header().Get("Content-Type") != "application/octet-stream" || !strings.Contains(file.Header().Get("Content-Disposition"), ".enc.json") {
@@ -178,7 +185,7 @@ func TestBackupEncryptedAndCorrupt(t *testing.T) {
 		t.Fatal(info)
 	}
 	c.call("POST", backups+"/import", backupImport(t, encrypted, ""), 400)
-	gz := c.call("POST", backups+"/export", "{}", 200).Body.Bytes()
+	gz := c.call("POST", backups+"/export", `{"scope":"mrs"}`, 200).Body.Bytes()
 	corrupted := bytes.Replace(gunzipBackup(t, gz), []byte("singplane-backup-v1"), []byte("singplane-backup-v2"), 1)
 	tampered := bytes.Replace(gunzipBackup(t, gz), []byte("panel_domain"), []byte("ppnel_domain"), 1)
 	var oversized bytes.Buffer
@@ -234,14 +241,43 @@ func TestBackupMRSRestoreByUID(t *testing.T) {
 func TestBackupProtectedUserRollsBack(t *testing.T) {
 	c, d, token := setup(t)
 	login(c, token)
-	gz := c.call("POST", backups+"/export", "{}", 200).Body.Bytes()
+	// Capture an authoritative full snapshot before any users exist.
+	c.call("POST", backups+"/snapshots", `{"label":"empty"}`, 200)
+	gz, _, err := service.ExportBackup(t.Context(), d, 0, "full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Construct a legacy full backup (omitting user_passkey_credentials) which
+	// must still refuse to silently drop a newer passkey-enrolled user.
+	plain := gunzipBackup(t, gz)
+	var legacy service.Backup
+	dec := json.NewDecoder(bytes.NewReader(plain))
+	dec.UseNumber()
+	if err := dec.Decode(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	legacy.Admins = nil
+	legacy.PasskeyCredentials = nil
+	legacy.UserPasskeyCredentials = nil
+	legacy.SHA256 = ""
+	legacy.SHA256 = fmt.Sprintf("%x", sha256.Sum256(encodeJSON(t, legacy)))
+	legacyRaw := encodeJSON(t, legacy)
+
 	c.call("POST", "/api/v1/admin/users", `{"username":"protected"}`, 200)
 	c.call("POST", "/api/v1/admin/nodes", `{"code":"live","name":"Current"}`, 200)
 	backupExec(t, d, `INSERT INTO user_passkey_credentials(id,user_id,name,credential_json) VALUES('p',1,'key','{}')`)
-	c.call("POST", backups+"/import", backupImport(t, gz, ""), 400)
+
+	// Legacy backup without passkey tables still refuses to delete a passkey user.
+	c.call("POST", backups+"/import", backupImport(t, legacyRaw, ""), 400)
 	backupValue(t, d, "SELECT code FROM nodes", "live")
 	backupValue(t, d, "SELECT user_id FROM user_passkey_credentials", "1")
 	backupValue(t, d, "SELECT count(*) FROM config_snapshots WHERE kind='auto_pre_restore'", "1")
+
+	// Authoritative full snapshot (containing passkey tables) rolls back cleanly without deadlock.
+	c.call("POST", backups+"/snapshots/1/restore", `{"confirm":true}`, 200)
+	backupValue(t, d, "SELECT count(*) FROM users", "0")
+	backupValue(t, d, "SELECT count(*) FROM nodes", "0")
+	backupValue(t, d, "SELECT count(*) FROM user_passkey_credentials", "0")
 }
 
 func TestBackupDailyRetention(t *testing.T) {
@@ -264,18 +300,22 @@ func TestBackupDailyRetention(t *testing.T) {
 }
 
 func TestBackupPreservesWebAuthnLogin(t *testing.T) {
-	admin, _, token := setup(t)
+	admin, d, token := setup(t)
 	login(admin, token)
 	admin.call("POST", "/api/v1/admin/users", `{"username":"member"}`, 200)
 	password := jsonObject(t, admin.call("POST", "/api/v1/admin/users/1/init-password", "", 200))["init_password"]
-	gz := admin.call("POST", backups+"/export", "{}", 200).Body.Bytes()
 	member := &client{t: t, app: admin.app, cookies: map[string]*http.Cookie{}, remote: "192.0.2.5:1000"}
 	const pass = "/api/v1/user-auth/passkey/"
 	member.call("POST", "/api/v1/user-auth/init-login", string(encodeJSON(t, map[string]any{"username": "member", "password": password})), 200)
 	key := authenticator(t, "restore-member")
 	member.call("POST", pass+"register/finish", key.register(challenge(t, member, pass, "register", "")), 200)
-	admin.call("POST", backups+"/import", backupImport(t, gz, "full"), 200)
-	member.call("POST", "/api/v1/user-auth/logout", "", 200)
+	// Export full encrypted backup AFTER enrollment, wipe member passkey, then restore.
+	enc := admin.call("POST", backups+"/export", `{"passphrase":"restore-pass"}`, 200).Body.Bytes()
+	backupExec(t, d, "DELETE FROM user_passkey_credentials")
+	encImport := string(encodeJSON(t, map[string]any{"data_base64": enc, "confirm": true, "scope": "full", "passphrase": "restore-pass"}))
+	admin.call("POST", backups+"/import", encImport, 200)
+	// Existing member session is purged on full restore, and WebAuthn login succeeds with restored passkey.
+	member.call("GET", "/api/v1/portal/me", "", 401)
 	member.call("POST", pass+"login/finish", key.assert(challenge(t, member, pass, "login", "member"), 1), 200)
 	member.call("GET", "/api/v1/portal/me", "", 200)
 }
@@ -311,7 +351,11 @@ func TestBackupRejectsInvalidOverrideAndForeignKey(t *testing.T) {
 	c.call("POST", "/api/v1/admin/nodes", `{"code":"n","name":"node"}`, 200)
 	c.call("POST", "/api/v1/admin/endpoints", `{"name":"e","protocol":"vless","physical_node_id":1,"inbound_tag":"v","listen_port":443,"client_port":443,"client_host":"n.example"}`, 200)
 	backupExec(t, d, "INSERT INTO user_mrs_configs(user_id) VALUES(1)")
-	plain := gunzipBackup(t, c.call("POST", backups+"/export", "{}", 200).Body.Bytes())
+	gz, _, err := service.ExportBackup(t.Context(), d, 0, "full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := gunzipBackup(t, gz)
 	for _, mutation := range []func(*service.Backup){
 		func(b *service.Backup) { b.Endpoints[0]["physical_node_id"] = 12345 },
 		func(b *service.Backup) {

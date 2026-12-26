@@ -220,6 +220,7 @@ func Open(path string, output io.Writer) (*sql.DB, error) {
 	}
 	_ = os.Chmod(abs, 0600)
 	params := url.Values{}
+	params.Set("_txlock", "immediate")
 	for _, v := range []string{"journal_mode(WAL)", "synchronous(NORMAL)", "busy_timeout(5000)", "foreign_keys(ON)", "temp_store(MEMORY)"} {
 		params.Add("_pragma", v)
 	}
@@ -233,6 +234,43 @@ func Open(path string, output io.Writer) (*sql.DB, error) {
 	}
 	conn.SetMaxOpenConns(1)
 	if err = initialize(conn, filepath.Dir(abs), output); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+// OpenReadOnly opens a concurrent WAL read-only connection pool against an
+// initialized SQLite database. For in-memory test databases it returns (nil, nil)
+// so callers can safely fall back to the primary handle.
+func OpenReadOnly(path string) (*sql.DB, error) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" || strings.HasPrefix(trimmed, ":memory:") || strings.Contains(trimmed, "mode=memory") {
+		return nil, nil
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := os.Lstat(abs); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("database path cannot be a symlink")
+	}
+	params := url.Values{}
+	params.Set("mode", "ro")
+	for _, v := range []string{"query_only(ON)", "busy_timeout(5000)", "temp_store(MEMORY)", "foreign_keys(ON)"} {
+		params.Add("_pragma", v)
+	}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: params.Encode()}
+	if filepath.VolumeName(abs) != "" {
+		uri.Path = "/" + uri.Path
+	}
+	conn, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, err
+	}
+	conn.SetMaxOpenConns(8)
+	conn.SetMaxIdleConns(8)
+	if err := conn.Ping(); err != nil {
 		conn.Close()
 		return nil, err
 	}

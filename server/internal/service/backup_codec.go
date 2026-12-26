@@ -52,41 +52,50 @@ type backupLayer struct {
 }
 
 type Backup struct {
-	Format        string                    `json:"format"`
-	Scope         string                    `json:"scope"`
-	CreatedAt     int64                     `json:"created_at"`
-	SHA256        string                    `json:"sha256,omitempty"`
-	Settings      map[string]string         `json:"settings"`
-	Nodes         []db.Record               `json:"nodes"`
-	Endpoints     []db.Record               `json:"endpoints"`
-	Users         []db.Record               `json:"users"`
-	Overrides     map[string]backupOverride `json:"user_mrs_configs"`
-	SubOverrides  map[string]backupOverride `json:"user_sub_configs,omitempty"`
-	MRSLayers     []backupLayer             `json:"mrs_layers,omitempty"`
-	Releases      []db.Record               `json:"singbox_releases"`
-	AgentReleases []db.Record               `json:"agent_releases,omitempty"`
+	Format                 string                    `json:"format"`
+	Scope                  string                    `json:"scope"`
+	CreatedAt              int64                     `json:"created_at"`
+	SHA256                 string                    `json:"sha256,omitempty"`
+	Settings               map[string]string         `json:"settings"`
+	Nodes                  []db.Record               `json:"nodes"`
+	Endpoints              []db.Record               `json:"endpoints"`
+	Users                  []db.Record               `json:"users"`
+	Overrides              map[string]backupOverride `json:"user_mrs_configs"`
+	SubOverrides           map[string]backupOverride `json:"user_sub_configs,omitempty"`
+	MRSLayers              []backupLayer             `json:"mrs_layers,omitempty"`
+	Releases               []db.Record               `json:"singbox_releases"`
+	AgentReleases          []db.Record               `json:"agent_releases,omitempty"`
+	Admins                 []db.Record               `json:"admins,omitempty"`
+	PasskeyCredentials     []db.Record               `json:"passkey_credentials,omitempty"`
+	UserPasskeyCredentials []db.Record               `json:"user_passkey_credentials,omitempty"`
 
-	hasSubOverrides bool `json:"-"`
+	hasSubOverrides           bool `json:"-"`
+	hasAdmins                 bool `json:"-"`
+	hasPasskeyCredentials     bool `json:"-"`
+	hasUserPasskeyCredentials bool `json:"-"`
 }
 
 type backupJSON struct {
-	Format        string                     `json:"format"`
-	Scope         string                     `json:"scope"`
-	CreatedAt     int64                      `json:"created_at"`
-	SHA256        string                     `json:"sha256,omitempty"`
-	Settings      map[string]string          `json:"settings"`
-	Nodes         []db.Record                `json:"nodes"`
-	Endpoints     []db.Record                `json:"endpoints"`
-	Users         []db.Record                `json:"users"`
-	Overrides     map[string]backupOverride  `json:"user_mrs_configs"`
-	SubOverrides  *map[string]backupOverride `json:"user_sub_configs,omitempty"`
-	MRSLayers     []backupLayer              `json:"mrs_layers,omitempty"`
-	Releases      []db.Record                `json:"singbox_releases"`
-	AgentReleases []db.Record                `json:"agent_releases,omitempty"`
+	Format                 string                     `json:"format"`
+	Scope                  string                     `json:"scope"`
+	CreatedAt              int64                      `json:"created_at"`
+	SHA256                 string                     `json:"sha256,omitempty"`
+	Settings               map[string]string          `json:"settings"`
+	Nodes                  []db.Record                `json:"nodes"`
+	Endpoints              []db.Record                `json:"endpoints"`
+	Users                  []db.Record                `json:"users"`
+	Overrides              map[string]backupOverride  `json:"user_mrs_configs"`
+	SubOverrides           *map[string]backupOverride `json:"user_sub_configs,omitempty"`
+	MRSLayers              []backupLayer              `json:"mrs_layers,omitempty"`
+	Releases               []db.Record                `json:"singbox_releases"`
+	AgentReleases          []db.Record                `json:"agent_releases,omitempty"`
+	Admins                 *[]db.Record               `json:"admins,omitempty"`
+	PasskeyCredentials     *[]db.Record               `json:"passkey_credentials,omitempty"`
+	UserPasskeyCredentials *[]db.Record               `json:"user_passkey_credentials,omitempty"`
 }
 
-// MarshalJSON preserves the distinction between an omitted user_sub_configs section
-// (nil map, e.g. legacy or MRS-only backups) and an explicit empty object ({}).
+// MarshalJSON preserves the distinction between omitted optional sections
+// (nil slice/map, e.g. legacy or scoped backups) and explicit empty collections.
 func (b Backup) MarshalJSON() ([]byte, error) {
 	wire := backupJSON{
 		Format:        b.Format,
@@ -105,6 +114,18 @@ func (b Backup) MarshalJSON() ([]byte, error) {
 	if b.SubOverrides != nil {
 		m := b.SubOverrides
 		wire.SubOverrides = &m
+	}
+	if b.Admins != nil {
+		s := b.Admins
+		wire.Admins = &s
+	}
+	if b.PasskeyCredentials != nil {
+		s := b.PasskeyCredentials
+		wire.PasskeyCredentials = &s
+	}
+	if b.UserPasskeyCredentials != nil {
+		s := b.UserPasskeyCredentials
+		wire.UserPasskeyCredentials = &s
 	}
 	return json.Marshal(wire)
 }
@@ -288,9 +309,14 @@ func DecodeBackup(ctx context.Context, raw []byte, pass string) (*Backup, Backup
 	if err := json.Unmarshal(raw, &rawFields); err != nil {
 		return nil, info, invalidBackup("invalid JSON or unexpected field")
 	}
-	if rawSub, ok := rawFields["user_sub_configs"]; ok && !bytes.Equal(bytes.TrimSpace(rawSub), []byte("null")) {
-		b.hasSubOverrides = true
+	hasNonNull := func(key string) bool {
+		rawVal, ok := rawFields[key]
+		return ok && !bytes.Equal(bytes.TrimSpace(rawVal), []byte("null"))
 	}
+	b.hasSubOverrides = hasNonNull("user_sub_configs")
+	b.hasAdmins = hasNonNull("admins")
+	b.hasPasskeyCredentials = hasNonNull("passkey_credentials")
+	b.hasUserPasskeyCredentials = hasNonNull("user_passkey_credentials")
 	if b.Format != backupFormat || (b.Scope != "full" && b.Scope != "mrs" && b.Scope != "sub") || b.CreatedAt <= 0 ||
 		b.Nodes == nil || b.Endpoints == nil || b.Users == nil || b.Settings == nil || b.Overrides == nil || b.Releases == nil {
 		return nil, info, invalidBackup("incomplete or unsupported backup")
@@ -314,8 +340,10 @@ func DecodeBackup(ctx context.Context, raw []byte, pass string) (*Backup, Backup
 }
 
 func (b *Backup) validate(ctx context.Context) error {
+	fullTableRows := len(b.Nodes) + len(b.Endpoints) + len(b.Users) + len(b.Releases) + len(b.AgentReleases) +
+		len(b.Admins) + len(b.PasskeyCredentials) + len(b.UserPasskeyCredentials)
 	if b.Scope == "mrs" {
-		if len(b.Nodes)+len(b.Endpoints)+len(b.Users)+len(b.Releases)+len(b.AgentReleases) > 0 {
+		if fullTableRows > 0 {
 			return invalidBackup("unexpected full-scope data")
 		}
 		if len(b.SubOverrides) > 0 {
@@ -328,7 +356,7 @@ func (b *Backup) validate(ctx context.Context) error {
 		}
 	}
 	if b.Scope == "sub" {
-		if len(b.Nodes)+len(b.Endpoints)+len(b.Users)+len(b.Releases)+len(b.AgentReleases) > 0 {
+		if fullTableRows > 0 {
 			return invalidBackup("unexpected full-scope data")
 		}
 		if len(b.Overrides) > 0 {

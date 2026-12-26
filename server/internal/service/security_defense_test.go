@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -430,5 +431,34 @@ func TestRelayAndRealityHandshakeHostValidation(t *testing.T) {
 		if _, err := service.NormalizeRelayTargetHost(bad); err == nil {
 			t.Fatalf("expected relay_target_host %q to be rejected", bad)
 		}
+	}
+}
+
+func TestCloudflareEdgeIPExemptFromBan(t *testing.T) {
+	d := defenseDB(t)
+	g := service.NewSecurityGuard(d, nil)
+	now := time.Now()
+	cfIPs := []string{
+		netip.AddrFrom4([4]byte{104, 16, 10, 25}).String(),
+		netip.AddrFrom4([4]byte{172, 64, 5, 9}).String(),
+		"2606:4700:4700::1111",
+	}
+	for _, cfIP := range cfIPs {
+		ev := service.SecurityEventInput{
+			Category: service.SecCatTokenBruteforce,
+			Severity: "high",
+			ClientIP: cfIP,
+			Path:     "/sub/probe-token",
+		}
+		for range 15 {
+			defenseRecord(t, g, ev, now)
+		}
+		requireDefenseBan(t, g, cfIP, now, false, 0)
+	}
+	if got := integer(t, d, "SELECT count(*) FROM ip_bans"); got != 0 {
+		t.Fatalf("expected 0 ip_bans for Cloudflare edge IPs, got %d", got)
+	}
+	if got := integer(t, d, "SELECT count(*) FROM security_events WHERE category='token_bruteforce'"); got != 45 {
+		t.Fatalf("expected 45 logged security events for Cloudflare edge IPs, got %d", got)
 	}
 }

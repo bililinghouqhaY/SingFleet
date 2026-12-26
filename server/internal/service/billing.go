@@ -86,7 +86,8 @@ func (b Billing) Sync(ctx context.Context, token string, r Report, now time.Time
 	if r.ID == "" || len(r.ID) > 256 || len(r.LookupReportID) > 256 || r.Stats.Memory < 0 || len(r.Traffic) > 2000 {
 		return reply, ErrReport
 	}
-	if err = maintain(ctx, tx, now); err != nil {
+	syncedDay, err := maintainSyncHotPath(ctx, b.DB, tx, now)
+	if err != nil {
 		return reply, err
 	}
 	res, err := tx.ExecContext(ctx, "INSERT INTO agent_reports VALUES(?,?,?) ON CONFLICT(report_id) DO NOTHING", r.ID, node, now.Unix())
@@ -201,6 +202,7 @@ func (b Billing) Sync(ctx context.Context, token string, r Report, now time.Time
 	if err = tx.Commit(); err != nil {
 		return Reply{}, err
 	}
+	syncResetDayCache.Store(b.DB, syncedDay)
 	if b.Notifier != nil {
 		for _, a := range alerts {
 			b.Notifier.Notify(a)

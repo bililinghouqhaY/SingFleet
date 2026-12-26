@@ -265,9 +265,37 @@ async fn cycle_with(
             Err(e) => {
                 probes.restore_pending(pending_probes);
                 activity.restore_pending(pending_activity);
+                if let Ok(agent_ota::TrialAction::Rollback { trial, reason }) =
+                    agent_ota::record_trial_sync_failure(
+                        &config.state_dir,
+                        env!("CARGO_PKG_VERSION"),
+                        unix_now(),
+                        &format!("{e:#}"),
+                    )
+                {
+                    if let Ok(exe) = std::env::current_exe() {
+                        match agent_ota::rollback_trial(&config.state_dir, &exe, &trial, &reason) {
+                            Ok(restored) => {
+                                eprintln!(
+                                    "singplane-agent OTA rollback triggered ({reason}); restarting {}",
+                                    restored.display()
+                                );
+                                return Ok(CycleOutcome::RestartAgent(restored));
+                            }
+                            Err(rb_err) => {
+                                eprintln!("singplane-agent OTA rollback failed: {rb_err:#}");
+                            }
+                        }
+                    }
+                }
                 return Err(e);
             }
         };
+        if let Err(err) =
+            agent_ota::record_trial_sync_success(&config.state_dir, env!("CARGO_PKG_VERSION"))
+        {
+            eprintln!("singplane-agent failed to clear OTA trial state: {err:#}");
+        }
         *policy_synced = true;
         if response.probe_requested_at > *probe_requested_at {
             *probe_requested_at = response.probe_requested_at;
@@ -346,6 +374,25 @@ fn version_requested(mut args: impl Iterator<Item = std::ffi::OsString>) -> bool
         && args.next().is_none()
 }
 
+fn exec_restart_agent(exe: &std::path::Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(exe)
+            .args(std::env::args_os().skip(1))
+            .exec();
+        anyhow::bail!(
+            "singplane-agent exec restart {} failed: {err}",
+            exe.display()
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = exe;
+        anyhow::bail!("singplane-agent updated; exiting nonzero for supervisor restart");
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     if version_requested(std::env::args_os().skip(1)) {
@@ -353,6 +400,23 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let config = Config::load()?;
+    // Track OTA trial boot count before opening TLS/panel clients or entering the main loop
+    // so repeated startup crashes automatically roll back to the verified .bak binary.
+    match agent_ota::record_trial_boot(&config.state_dir, env!("CARGO_PKG_VERSION"), unix_now()) {
+        Ok(agent_ota::TrialAction::Rollback { trial, reason }) => {
+            let exe = std::env::current_exe()?;
+            let restored = agent_ota::rollback_trial(&config.state_dir, &exe, &trial, &reason)?;
+            eprintln!(
+                "singplane-agent OTA boot rollback triggered ({reason}); restarting {}",
+                restored.display()
+            );
+            return exec_restart_agent(&restored);
+        }
+        Ok(agent_ota::TrialAction::None) => (),
+        Err(err) => {
+            eprintln!("singplane-agent failed to evaluate OTA trial boot state: {err:#}");
+        }
+    }
     let mut store = Store::open(&config.state_dir)?;
     let panel = Panel::new(&config)?;
     let mut core = Core::new(&config.singbox_bin).await;
@@ -399,24 +463,8 @@ async fn main() -> Result<()> {
             Ok(CycleOutcome::Continue) => (),
             Ok(CycleOutcome::RestartAgent(exe)) => {
                 store.flush()?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::CommandExt;
-                    let err = std::process::Command::new(&exe)
-                        .args(std::env::args_os().skip(1))
-                        .exec();
-                    anyhow::bail!(
-                        "singplane-agent exec restart {} failed: {err}",
-                        exe.display()
-                    );
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = exe;
-                    anyhow::bail!(
-                        "singplane-agent updated; exiting nonzero for supervisor restart"
-                    );
-                }
+                drop(store);
+                return exec_restart_agent(&exe);
             }
             Err(error) => {
                 eprintln!("singplane-agent: {error:#}");

@@ -32,7 +32,14 @@ func main() {
 	if err := service.MigrateAnyTLSSchema(context.Background(), database); err != nil {
 		log.Fatal(err)
 	}
-	router, err := handler.New(database, c)
+	readDB, err := db.OpenReadOnly(c.Database)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if readDB != nil {
+		defer readDB.Close()
+	}
+	router, err := handler.NewWithReadDB(database, readDB, c)
 	if err != nil {
 		log.Fatal(err)
 	}

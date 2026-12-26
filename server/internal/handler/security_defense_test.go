@@ -507,3 +507,152 @@ func TestSecurityCenterRevealFullIPOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentSyncBypassesIPBanAndUsesDedicatedNodeBucket(t *testing.T) {
+	ctx := context.Background()
+	a := auditAPI(t)
+	a.billing = service.Billing{DB: a.db}
+	if err := service.EnsureSecurityDefenseSchema(ctx, a.db); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { securityGuards.Delete(a.db) })
+
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO nodes(id,code,name,node_token) VALUES(1,'edge1','Edge1','edge1-real-token')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO users(id,uid,username,sub_token,proxy_uuid,hy2_password,tier)
+		VALUES(1,'u-alice','Alice','sub-alice','11111111-1111-4111-8111-111111111111','hy2pass','gold')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO endpoints(id,name,protocol,physical_node_id,inbound_tag,tag_suffix,listen_port,client_host,client_port,tls_sni,reality_public_key,reality_private_key,reality_short_id,reality_handshake_server)
+		VALUES(1,'Edge1','vless',1,'in-edge1','edge1',443,'edge1.example',443,'cdn.example','pub','priv','a1b2','cdn.example')`); err != nil {
+		t.Fatal(err)
+	}
+
+	r := chi.NewRouter()
+	r.Use(a.ipBanFilter, requestBodyLimit, a.rateLimits)
+	r.Get("/sub/{token}", func(w http.ResponseWriter, r *http.Request) {
+		a.subscription(w, r, chi.URLParam(r, "token"), false)
+	})
+	r.Post("/api/v1/agent/sync", wrap(a.sync))
+
+	const nodeEgressIP = "198.51.100.55"
+
+	// Trigger 25 invalid /sub/ probes from the proxy node's egress IP to auto-ban it in ip_bans.
+	for i := range 25 {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/sub/bad-token-%d", i), nil)
+		req.RemoteAddr = "127.0.0.1:20000"
+		req.Header.Set("X-Real-IP", nodeEgressIP)
+		w := httptest.NewRecorder()
+		a.subscription(w, req, fmt.Sprintf("bad-token-%d", i), false)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("probe %d returned %d, want 404", i, w.Code)
+		}
+	}
+	if banned, _ := a.secGuard().IsBanned(ctx, nodeEgressIP, time.Now()); !banned {
+		t.Fatal("expected node egress IP to be auto-banned after 25 invalid /sub/ probes")
+	}
+
+	doSync := func(ip, authHeader, reportID, hash string) *httptest.ResponseRecorder {
+		t.Helper()
+		payload := fmt.Sprintf(`{"report_id":%q,"current_config_hash":%q}`, reportID, hash)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agent/sync", strings.NewReader(payload))
+		req.RemoteAddr = "127.0.0.1:20001"
+		req.Header.Set("X-Real-IP", ip)
+		if authHeader != "" {
+			req.Header.Set("Authorization", authHeader)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Ordinary /sub/ request from banned IP returns 403.
+	subReq := httptest.NewRequest(http.MethodGet, "/sub/sub-alice", nil)
+	subReq.RemoteAddr = "127.0.0.1:20002"
+	subReq.Header.Set("X-Real-IP", nodeEgressIP)
+	subW := httptest.NewRecorder()
+	r.ServeHTTP(subW, subReq)
+	if subW.Code != http.StatusForbidden {
+		t.Fatalf("ordinary /sub/ from banned IP returned %d, want 403", subW.Code)
+	}
+
+	// 2. Warm up node token cache, then verify forged Bearer token gets 403 without querying SQLite.
+	first := doSync(nodeEgressIP, "Bearer edge1-real-token", "rep-1", "")
+	if first.Code != http.StatusOK {
+		t.Fatalf("valid agent sync from banned IP returned %d, want 200: %s", first.Code, first.Body.String())
+	}
+	var firstResp service.Reply
+	if err := json.Unmarshal(first.Body.Bytes(), &firstResp); err != nil {
+		t.Fatal(err)
+	}
+	if firstResp.State == nil || len(firstResp.State.Inbounds) != 1 {
+		t.Fatalf("expected 1 active inbound on initial sync, got %+v", firstResp)
+	}
+
+	// Hold the sole SQLite connection so any per-request DB lookup on a forged token would block/fail.
+	conn, err := a.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/sync", strings.NewReader(`{"report_id":"forged"}`))
+	forgedReq.RemoteAddr = "127.0.0.1:20003"
+	forgedReq.Header.Set("X-Real-IP", nodeEgressIP)
+	forgedReq.Header.Set("Authorization", "Bearer forged-random-token")
+	deadlineCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	forgedW := httptest.NewRecorder()
+	r.ServeHTTP(forgedW, forgedReq.WithContext(deadlineCtx))
+	cancel()
+	conn.Close()
+	if forgedW.Code != http.StatusForbidden {
+		t.Fatalf("forged agent token from banned IP returned %d, want 403: %s", forgedW.Code, forgedW.Body.String())
+	}
+
+	// 3. Revoke user and verify the legitimate agent STILL receives desired_state revocation despite IP ban.
+	if _, err := a.db.ExecContext(ctx, `UPDATE users SET status='disabled' WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	revoked := doSync(nodeEgressIP, "Bearer edge1-real-token", "rep-2", firstResp.Hash)
+	if revoked.Code != http.StatusOK {
+		t.Fatalf("valid agent revocation sync returned %d, want 200: %s", revoked.Code, revoked.Body.String())
+	}
+	var revokedResp service.Reply
+	if err := json.Unmarshal(revoked.Body.Bytes(), &revokedResp); err != nil {
+		t.Fatal(err)
+	}
+	if !revokedResp.NeedSync || revokedResp.State == nil || len(revokedResp.State.Inbounds) != 0 {
+		t.Fatalf("expected revocation desired_state with 0 inbounds, got %+v", revokedResp)
+	}
+
+	// 4. Exhaust the anonymous ipKey bucket on /api/v1/agent/sync from another IP; valid node must still use node:<id> bucket.
+	const sharedIP = "203.0.113.88"
+	if _, err := a.db.ExecContext(ctx, `UPDATE system_settings SET value='200' WHERE key='token_bruteforce_threshold'`); err != nil {
+		t.Fatal(err)
+	}
+	a.secGuard().InvalidateCache()
+	hit429 := false
+	for i := range 65 {
+		w := doSync(sharedIP, "Bearer bad-probe", fmt.Sprintf("anon-%d", i), "")
+		if w.Code == http.StatusTooManyRequests {
+			hit429 = true
+			break
+		}
+	}
+	if !hit429 {
+		t.Fatal("expected anonymous probes to exhaust shared ipKey agentSync bucket")
+	}
+	validOnSharedIP := doSync(sharedIP, "Bearer edge1-real-token", "rep-3", revokedResp.Hash)
+	if validOnSharedIP.Code != http.StatusOK {
+		t.Fatalf("valid node on shared IP with exhausted ipKey bucket returned %d, want 200: %s", validOnSharedIP.Code, validOnSharedIP.Body.String())
+	}
+
+	// 5. Invalidating node token cache after node removal immediately revokes bypass.
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM endpoints; DELETE FROM nodes WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	a.invalidateNodeTokenCache()
+	afterDelete := doSync(nodeEgressIP, "Bearer edge1-real-token", "rep-4", "")
+	if afterDelete.Code != http.StatusForbidden {
+		t.Fatalf("deleted node token from banned IP returned %d, want 403", afterDelete.Code)
+	}
+}

@@ -137,6 +137,37 @@ func (a *Auth) ReloadMemberDescriptors() error {
 	a.mu.Unlock()
 	return nil
 }
+
+// InvalidateSessionsAfterRestore purges all pending WebAuthn challenges and
+// member sessions, and evicts any admin session other than the caller's own
+// session (or even the caller's session if that admin was revoked/modified).
+func (a *Auth) InvalidateSessionsAfterRestore(ctx context.Context, currentAdminSessionID string) {
+	a.credentialChanges.Lock()
+	defer a.credentialChanges.Unlock()
+
+	a.mu.Lock()
+	var currentTicket ticket
+	var hasCurrent bool
+	if currentAdminSessionID != "" {
+		currentTicket, hasCurrent = a.adminSessions[currentAdminSessionID]
+	}
+	clear(a.adminSessions)
+	clear(a.userSessions)
+	clear(a.adminChallenges)
+	clear(a.memberChallenges)
+	clear(a.memberRegisterChallenges)
+	a.mu.Unlock()
+
+	if !hasCurrent {
+		return
+	}
+	if _, err := validateAdmin(ctx, a.DB, currentTicket); err != nil {
+		return
+	}
+	a.mu.Lock()
+	a.adminSessions[currentAdminSessionID] = currentTicket
+	a.mu.Unlock()
+}
 func (a *Auth) sign(v string) string {
 	m := hmac.New(sha256.New, a.key[:])
 	m.Write([]byte(v))

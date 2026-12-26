@@ -7,7 +7,7 @@
 用一份分流策略维护多种会员订阅，用一个 Go 服务管理节点、用量与可用性。
 
 <p>
-  <a href="CHANGELOG.md"><img alt="Release v1.3.0" src="https://img.shields.io/badge/release-v1.3.0-1F6FEB?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Release v1.3.1" src="https://img.shields.io/badge/release-v1.3.1-1F6FEB?style=flat-square"></a>
   <img alt="Go 1.26" src="https://img.shields.io/badge/Go-1.26-077D9B?style=flat-square">
   <img alt="Rust musl" src="https://img.shields.io/badge/Rust-musl-925233?style=flat-square">
   <img alt="Vue 3" src="https://img.shields.io/badge/Vue-3-167858?style=flat-square">
@@ -59,7 +59,7 @@ SingPlane 提供三种标准部署路径，详见完整 [部署与运维手册](
 
 ### 方式 A：Docker Compose + Caddy（推荐）
 
-检出发行标签（如 `v1.3.0`），准备环境与 Caddy 隐身隔离配置后一键启动：
+检出发行标签（如 `v1.3.1`），准备环境与 Caddy 隐身隔离配置后一键启动：
 
 ```sh
 cp .env.example .env
@@ -99,7 +99,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://sub.example.com/admin  # 应返
 控制面需要 Go 1.26.x 与 Node.js 22.12+；构建 Rust Agent 另需 Rust stable、musl 工具链与 `protoc`。一键打包全部双架构发行产物：
 
 ```sh
-# 生成 dist/release-v1.3.0/ 及 SHA256SUMS（可加 --skip-agent 仅构建控制面）
+# 生成 dist/release-v1.3.1/ 及 SHA256SUMS（可加 --skip-agent 仅构建控制面）
 bash scripts/build-release.sh
 ```
 
@@ -109,7 +109,7 @@ bash scripts/build-release.sh
 mkdir -p -m 700 dist/local-data
 SINGPLANE_DB_PATH="$PWD/dist/local-data/singplane.db" \
 SINGPLANE_RP_ID=localhost SINGPLANE_RP_ORIGINS=http://localhost:3002 \
-./dist/release-v1.3.0/singplane-server-linux-amd64
+./dist/release-v1.3.1/singplane-server-linux-amd64
 ```
 
 ### 初始化管理台并接入首个节点
@@ -120,7 +120,7 @@ SINGPLANE_RP_ID=localhost SINGPLANE_RP_ORIGINS=http://localhost:3002 \
 
 ## 发行产物与校验
 
-每个正式标签（如 `v1.3.0`）通过自动化流水线产出静态双架构文件并附带 `SHA256SUMS`，版本规范见 [发行流程](docs/RELEASE_PROCESS.md) 与 [更新日志](CHANGELOG.md)：
+每个正式标签（如 `v1.3.1`）通过自动化流水线产出静态双架构文件并附带 `SHA256SUMS`，版本规范见 [发行流程](docs/RELEASE_PROCESS.md) 与 [更新日志](CHANGELOG.md)：
 
 | 产物文件 | 说明 |
 | --- | --- |

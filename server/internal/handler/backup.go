@@ -105,6 +105,10 @@ func (a *API) exportBackup(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, err)
 		return
 	}
+	if scope == "full" && body.Passphrase == "" {
+		writeAPIError(w, r, bad("full backup export requires an encryption passphrase (at least 8 characters)"))
+		return
+	}
 	ext, mime := "json.gz", "application/gzip"
 	if body.Passphrase != "" {
 		data, err = service.EncryptBackup(data, body.Passphrase)
@@ -209,7 +213,9 @@ func (a *API) restoreBackup(r *http.Request, b *service.Backup, scope string) (s
 	result, err := service.RestoreBackup(r.Context(), a.db, b, scope, backupAdmin(r))
 	if err == nil && (scope == "full" || scope == "" && b.Scope == "full") {
 		a.secGuard().InvalidateCache()
+		a.invalidateNodeTokenCache()
 		_ = a.auth.ReloadMemberDescriptors()
+		a.auth.InvalidateSessionsAfterRestore(r.Context(), a.auth.SessionID(r, false))
 	}
 	return result, err
 }

@@ -63,6 +63,20 @@ func (b *Backup) tables() []backupTable {
 	return []backupTable{{"nodes", &b.Nodes, "id"}, {"endpoints", &b.Endpoints, "id"}, {"users", &b.Users, "id"}, {"singbox_releases", &b.Releases, "version,arch"}, {"agent_releases", &b.AgentReleases, "version,arch"}}
 }
 
+func (b *Backup) extendedFullTables() []struct {
+	table   backupTable
+	present bool
+} {
+	return []struct {
+		table   backupTable
+		present bool
+	}{
+		{backupTable{"admins", &b.Admins, "id"}, b.hasAdmins || len(b.Admins) > 0},
+		{backupTable{"passkey_credentials", &b.PasskeyCredentials, "id"}, b.hasPasskeyCredentials || len(b.PasskeyCredentials) > 0},
+		{backupTable{"user_passkey_credentials", &b.UserPasskeyCredentials, "id"}, b.hasUserPasskeyCredentials || len(b.UserPasskeyCredentials) > 0},
+	}
+}
+
 func captureBackup(ctx context.Context, tx *sql.Tx, scope string, now time.Time) (*Backup, error) {
 	scope, err := backupScope(scope)
 	if err != nil {
@@ -90,6 +104,18 @@ func captureBackup(ctx context.Context, tx *sql.Tx, scope string, now time.Time)
 		*table.rows = []db.Record{}
 		if scope == "full" {
 			*table.rows, err = db.Rows(ctx, tx, "SELECT * FROM "+table.name+" ORDER BY "+table.order)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if scope == "full" {
+		b.hasAdmins = true
+		b.hasPasskeyCredentials = true
+		b.hasUserPasskeyCredentials = true
+		for _, ext := range b.extendedFullTables() {
+			*ext.table.rows = []db.Record{}
+			*ext.table.rows, err = db.Rows(ctx, tx, "SELECT * FROM "+ext.table.name+" ORDER BY "+ext.table.order)
 			if err != nil {
 				return nil, err
 			}
@@ -309,7 +335,7 @@ func scheduledBackup(ctx context.Context, tx *sql.Tx, now time.Time) error {
 // Column names come exclusively from the application schema. No backup key
 // can select a table, column or SQL expression. Bind integers without a
 // float64 round trip so counters and IDs retain all 64 bits.
-func writeBackupTable(ctx context.Context, tx *sql.Tx, table backupTable, upsert bool) error {
+func writeBackupTable(ctx context.Context, tx *sql.Tx, table backupTable, upsert, preserveLocalPasskeyState bool) error {
 	rows, err := tx.QueryContext(ctx, "SELECT * FROM "+table.name+" LIMIT 0")
 	if err != nil {
 		return err
@@ -327,9 +353,9 @@ func writeBackupTable(ctx context.Context, tx *sql.Tx, table backupTable, upsert
 		marks[i] = "?" + strconv.Itoa(i+1)
 		if names[i] != "id" {
 			value := "excluded." + names[i]
-			if table.name == "users" && slices.Contains([]string{"must_enroll_passkey", "init_password_hash", "init_password_expires_at"}, names[i]) {
-				// Enrollment may have completed locally since the backup. Keep
-				// the current login state with its registered passkeys.
+			if preserveLocalPasskeyState && table.name == "users" && slices.Contains([]string{"must_enroll_passkey", "init_password_hash", "init_password_expires_at"}, names[i]) {
+				// Legacy backups omit user_passkey_credentials: keep local enrollment
+				// state for matching UIDs that already have registered passkeys.
 				value = "CASE WHEN EXISTS(SELECT 1 FROM user_passkey_credentials WHERE user_id=users.id) THEN users." + names[i] + " ELSE " + value + " END"
 			}
 			updates = append(updates, names[i]+"="+value)
@@ -343,7 +369,7 @@ func writeBackupTable(ctx context.Context, tx *sql.Tx, table backupTable, upsert
 		marks[idIndex] = "coalesce((SELECT id FROM users WHERE uid=" + uid + "), (SELECT " + id + " WHERE NOT EXISTS(SELECT 1 FROM users WHERE id=" + id + ")))"
 	}
 	stmt := "INSERT INTO " + table.name + "(" + strings.Join(names, ",") + ") VALUES(" + strings.Join(marks, ",") + ")"
-	if upsert && table.name != "singbox_releases" && table.name != "agent_releases" {
+	if upsert && (table.name == "nodes" || table.name == "endpoints" || table.name == "users") {
 		stmt += " ON CONFLICT(id) DO UPDATE SET " + strings.Join(updates, ",")
 	}
 	prepared, err := tx.PrepareContext(ctx, stmt)
@@ -395,6 +421,8 @@ func writeBackupTable(ctx context.Context, tx *sql.Tx, table backupTable, upsert
 				return nil
 			}
 			switch table.name {
+			case "admins":
+				setDefault("auth_revision", json.Number("0"))
 			case "nodes":
 				setDefault("sort_order", json.Number("100"))
 				setDefault("desired_agent_version", "")
@@ -489,11 +517,22 @@ func (b *Backup) validateFull(ctx context.Context) error {
 	}
 	defer tx.Rollback()
 	for _, table := range b.tables() {
-		if err = writeBackupTable(ctx, tx, table, false); err != nil {
+		if err = writeBackupTable(ctx, tx, table, false, false); err != nil {
 			if errors.Is(err, ErrBackup) {
 				return err
 			}
 			return invalidBackup("invalid or conflicting " + table.name + " row")
+		}
+	}
+	for _, ext := range b.extendedFullTables() {
+		if !ext.present {
+			continue
+		}
+		if err = writeBackupTable(ctx, tx, ext.table, false, false); err != nil {
+			if errors.Is(err, ErrBackup) {
+				return err
+			}
+			return invalidBackup("invalid or conflicting " + ext.table.name + " row")
 		}
 	}
 	var sidCollision bool
@@ -533,6 +572,7 @@ func (b *Backup) validateFull(ctx context.Context) error {
 // existing rows work. Keep the original rows (and their dependent history)
 // for identities present on both sides of the restore.
 func (b *Backup) prepareFullRestore(ctx context.Context, tx *sql.Tx) error {
+	hasAuthPasskeys := b.hasUserPasskeyCredentials || len(b.UserPasskeyCredentials) > 0
 	for _, entry := range []struct {
 		table, key string
 		rows       []db.Record
@@ -549,12 +589,17 @@ func (b *Backup) prepareFullRestore(ctx context.Context, tx *sql.Tx) error {
 		}
 		absent := entry.key + " NOT IN (SELECT value FROM json_each(?))"
 		if entry.table == "users" {
-			var protected bool
-			if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE "+absent+" AND id IN (SELECT user_id FROM user_passkey_credentials))", string(encoded)).Scan(&protected); err != nil {
-				return err
-			}
-			if protected {
-				return invalidBackup("full restore would remove a user with a registered passkey")
+			// Authoritative full backups (which carry user_passkey_credentials and
+			// are guarded by an auto_pre_restore snapshot) must be able to roll back
+			// cleanly even if newer users enrolled passkeys since the snapshot was taken.
+			if !hasAuthPasskeys {
+				var protected bool
+				if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE "+absent+" AND id IN (SELECT user_id FROM user_passkey_credentials))", string(encoded)).Scan(&protected); err != nil {
+					return err
+				}
+				if protected {
+					return invalidBackup("full restore would remove a user with a registered passkey")
+				}
 			}
 		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM "+entry.table+" WHERE "+absent, string(encoded)); err != nil {
@@ -575,17 +620,142 @@ func (b *Backup) prepareFullRestore(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+func remapUserIDRows(rows []db.Record, idMap map[int64]int64, allowNil bool) ([]db.Record, error) {
+	if len(rows) == 0 {
+		return []db.Record{}, nil
+	}
+	out := make([]db.Record, len(rows))
+	for i, row := range rows {
+		cloned := maps.Clone(row)
+		rawID, exists := cloned["user_id"]
+		if !exists || rawID == nil {
+			if !allowNil {
+				return nil, invalidBackup("missing user_id in backup row")
+			}
+			out[i] = cloned
+			continue
+		}
+		n, ok := rawID.(json.Number)
+		if !ok {
+			return nil, invalidBackup("invalid user_id in backup row")
+		}
+		oldID, err := n.Int64()
+		if err != nil {
+			return nil, invalidBackup("invalid user_id in backup row")
+		}
+		if mappedID, found := idMap[oldID]; found {
+			cloned["user_id"] = json.Number(strconv.FormatInt(mappedID, 10))
+		}
+		out[i] = cloned
+	}
+	return out, nil
+}
+
 func (b *Backup) apply(ctx context.Context, tx *sql.Tx, scope string) (BackupStats, []string, error) {
 	stats := BackupStats{}
 	warnings := []string{}
+	hasAuthPasskeys := b.hasUserPasskeyCredentials || len(b.UserPasskeyCredentials) > 0
+	hasAdmins := b.hasAdmins || len(b.Admins) > 0
+	hasAdminPasskeys := b.hasPasskeyCredentials || len(b.PasskeyCredentials) > 0
 	switch scope {
 	case "full":
 		if err := b.prepareFullRestore(ctx, tx); err != nil {
 			return stats, nil, err
 		}
 		for _, table := range b.tables() {
-			if err := writeBackupTable(ctx, tx, table, true); err != nil {
+			if err := writeBackupTable(ctx, tx, table, true, !hasAuthPasskeys); err != nil {
 				return stats, nil, err
+			}
+		}
+		// Build source user_id -> restored local user_id map by UID so child tables
+		// remain FK-consistent even when matching UIDs retained local primary keys.
+		userIDMap := make(map[int64]int64, len(b.Users))
+		for _, row := range b.Users {
+			uid, _ := row["uid"].(string)
+			n, ok := row["id"].(json.Number)
+			if !ok || uid == "" {
+				continue
+			}
+			oldID, err := n.Int64()
+			if err != nil {
+				continue
+			}
+			var newID int64
+			if err := tx.QueryRowContext(ctx, "SELECT id FROM users WHERE uid=?", uid).Scan(&newID); err != nil {
+				return stats, nil, err
+			}
+			userIDMap[oldID] = newID
+		}
+		if hasAdmins {
+			if hasAdminPasskeys {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM passkey_credentials"); err != nil {
+					return stats, nil, err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM admins"); err != nil {
+				return stats, nil, err
+			}
+			if err := writeBackupTable(ctx, tx, backupTable{"admins", &b.Admins, "id"}, false, false); err != nil {
+				return stats, nil, err
+			}
+			if hasAdminPasskeys {
+				if err := writeBackupTable(ctx, tx, backupTable{"passkey_credentials", &b.PasskeyCredentials, "id"}, false, false); err != nil {
+					return stats, nil, err
+				}
+				// Re-apply the exact captured auth_revision after passkey_credentials
+				// insert triggers run, so restored revision state matches the backup.
+				for _, adminRow := range b.Admins {
+					idNum, okID := adminRow["id"].(json.Number)
+					if !okID {
+						continue
+					}
+					adminID, err := idNum.Int64()
+					if err != nil {
+						continue
+					}
+					var rev int64
+					if revNum, okRev := adminRow["auth_revision"].(json.Number); okRev {
+						rev, _ = revNum.Int64()
+					}
+					if _, err := tx.ExecContext(ctx, "UPDATE admins SET auth_revision=? WHERE id=?", rev, adminID); err != nil {
+						return stats, nil, err
+					}
+				}
+			}
+		}
+		if hasAuthPasskeys {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM user_passkey_credentials"); err != nil {
+				return stats, nil, err
+			}
+			remapped, err := remapUserIDRows(b.UserPasskeyCredentials, userIDMap, false)
+			if err != nil {
+				return stats, nil, err
+			}
+			if err := writeBackupTable(ctx, tx, backupTable{"user_passkey_credentials", &remapped, "id"}, false, false); err != nil {
+				return stats, nil, err
+			}
+		} else {
+			// Legacy full backup omits user_passkey_credentials. Detect any restored user
+			// who would otherwise be locked out (must_enroll_passkey=0, no init password,
+			// and zero local passkeys) and mark them for initial-password re-issuance.
+			lockedRows, err := db.Rows(ctx, tx, `SELECT id, username FROM users
+				WHERE must_enroll_passkey=0 AND init_password_hash=''
+				AND NOT EXISTS(SELECT 1 FROM user_passkey_credentials WHERE user_id=users.id)
+				ORDER BY id`)
+			if err != nil {
+				return stats, nil, err
+			}
+			if len(lockedRows) > 0 {
+				var names []string
+				for _, row := range lockedRows {
+					if _, err := tx.ExecContext(ctx, "UPDATE users SET must_enroll_passkey=1 WHERE id=?", row["id"]); err != nil {
+						return stats, nil, err
+					}
+					if name, ok := row["username"].(string); ok && name != "" {
+						names = append(names, name)
+					}
+				}
+				warnings = append(warnings, "Legacy backup omits user_passkey_credentials; re-issue initial passwords for users without passkeys: "+strings.Join(names, ", "))
 			}
 		}
 		missingAnyTLS, err := db.Rows(ctx, tx, "SELECT id FROM users WHERE anytls_password=''")
@@ -780,6 +950,7 @@ func RestoreBackup(ctx context.Context, d *sql.DB, b *Backup, scope, by string) 
 	if err = tx.Commit(); err != nil {
 		return result, err
 	}
+	syncResetDayCache.Delete(d)
 	result.OK = true
 	return result, nil
 }

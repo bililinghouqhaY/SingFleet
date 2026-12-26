@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS admins (
  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL,
- recovery_token_hash TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch())
+ recovery_token_hash TEXT NOT NULL, auth_revision INTEGER NOT NULL DEFAULT 0,
+ created_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE TABLE IF NOT EXISTS passkey_credentials (
  id TEXT PRIMARY KEY, admin_id INTEGER NOT NULL REFERENCES admins ON DELETE CASCADE,

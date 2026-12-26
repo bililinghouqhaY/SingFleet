@@ -88,6 +88,55 @@ const (
 
 var ErrSecurityInput = errors.New("invalid security event or ban parameters")
 
+// Official Cloudflare edge origin-pull IPv4 and IPv6 CIDRs.
+// If reverse-proxy real_ip unpacking ever drifts and exposes a Cloudflare edge
+// address to Go, events and per-request rate limits still apply, but the edge
+// network must never be inserted into ip_bans.
+var cloudflareEdgePrefixes = func() []netip.Prefix {
+	prefixes := []netip.Prefix{
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{173, 245, 48, 0}), 20),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{103, 21, 244, 0}), 22),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{103, 22, 200, 0}), 22),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{103, 31, 4, 0}), 22),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{141, 101, 64, 0}), 18),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{108, 162, 192, 0}), 18),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{190, 93, 240, 0}), 20),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{188, 114, 96, 0}), 20),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{197, 234, 240, 0}), 22),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 41, 128, 0}), 17),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{162, 158, 0, 0}), 15),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{104, 16, 0, 0}), 13),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{104, 24, 0, 0}), 14),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{172, 64, 0, 0}), 13),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{131, 0, 72, 0}), 22),
+	}
+	for _, item := range []string{
+		"2400:cb00::/32",
+		"2606:4700::/32",
+		"2803:f800::/32",
+		"2405:b500::/32",
+		"2405:8100::/32",
+		"2a06:98c0::/29",
+		"2c0f:f248::/32",
+	} {
+		prefixes = append(prefixes, netip.MustParsePrefix(item))
+	}
+	return prefixes
+}()
+
+func IsCloudflareEdgeIP(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return false
+	}
+	ip = ip.Unmap()
+	for _, prefix := range cloudflareEdgePrefixes {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func autoBanCategory(category string) bool {
 	switch category {
 	case SecCatTokenBruteforce, SecCatAuthFailure, SecCatAgentTokenProbe, SecCatRateLimit, SecCatOversizedBody:
@@ -359,7 +408,7 @@ func isFloodExemptCategory(category string) bool {
 
 func (g *SecurityGuard) IsBanned(ctx context.Context, rawIP string, now time.Time) (bool, int64) {
 	ip := parseAuditIP(rawIP)
-	if !ip.IsValid() || ip.IsLoopback() {
+	if !ip.IsValid() || ip.IsLoopback() || IsCloudflareEdgeIP(ip) {
 		return false, 0
 	}
 	key, err := g.auditKey(ctx)
@@ -498,7 +547,7 @@ func (g *SecurityGuard) RecordEvent(ctx context.Context, ev SecurityEventInput, 
 	defer g.writeMu.Unlock()
 	admitted := isFloodExemptCategory(ev.Category) || g.admit(hash, sec)
 	var strikes []int64
-	if ip.IsValid() && !ip.IsLoopback() && autoBanCategory(ev.Category) {
+	if ip.IsValid() && !ip.IsLoopback() && !IsCloudflareEdgeIP(ip) && autoBanCategory(ev.Category) {
 		if sec >= g.policyUntil || g.policy.TokenBruteforceThreshold == 0 {
 			policy, err := CurrentSecurityPolicy(ctx, g.db)
 			if err != nil {
@@ -596,6 +645,9 @@ func (g *SecurityGuard) insertEvent(ctx context.Context, tx *sql.Tx, ev Security
 }
 
 func automaticBan(ctx context.Context, tx *sql.Tx, category, hash, masked, prefix, rawIP string, eventID, sec, unbanCutoff int64, policy FullSecurityPolicy, strikes []int64) (int64, error) {
+	if addr := parseAuditIP(rawIP); IsCloudflareEdgeIP(addr) {
+		return 0, nil
+	}
 	var previousExpires, offenses int64
 	var source string
 	err := tx.QueryRowContext(ctx, "SELECT expires_at,hit_count,source FROM ip_bans WHERE ip_hash=?", hash).Scan(&previousExpires, &offenses, &source)

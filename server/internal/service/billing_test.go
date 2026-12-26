@@ -240,3 +240,40 @@ func TestAssignedBatchIsIndependentOfThresholdOrder(t *testing.T) {
 		t.Fatal("partial legitimate batch")
 	}
 }
+
+func TestSyncOffloadsHeavyHistoryPruningToMaintenance(t *testing.T) {
+	d := fixture(t)
+	ctx := context.Background()
+	before := time.Date(2024, 2, 27, 1, 0, 0, 0, time.UTC)
+	after := time.Date(2024, 2, 29, 12, 0, 0, 0, time.UTC)
+	execSQL(t, d, "UPDATE system_settings SET value=? WHERE key='_last_maintenance'", before.Unix())
+	execSQL(t, d, "UPDATE users SET created_at=?, reset_day=31, status='exceeded', upload_bytes=200, alert_100_sent=1", before.Unix())
+	execSQL(t, d, "INSERT INTO agent_reports VALUES('stale-rep',1,?)", before.AddDate(0, 0, -8).Unix())
+	execSQL(t, d, "INSERT INTO traffic_hourly VALUES(?,1,1,10,20)", after.Add(-90*24*time.Hour).Unix()-3600)
+
+	// Billing.Sync across a UTC day boundary resets quotas & expires users,
+	// but MUST NOT execute heavy historical table DELETEs inline.
+	if _, err := (service.Billing{DB: d}).Sync(ctx, "landing-atoken", service.Report{ID: "sync-rollover"}, after); err != nil {
+		t.Fatal(err)
+	}
+	if integer(t, d, "SELECT count(*) FROM users WHERE status='active' AND upload_bytes=0") != 1 {
+		t.Fatal("Billing.Sync did not perform lightweight monthly quota reset")
+	}
+	if integer(t, d, "SELECT count(*) FROM agent_reports WHERE report_id='stale-rep'") != 1 {
+		t.Fatal("Billing.Sync unexpectedly deleted stale agent_reports inline")
+	}
+	if integer(t, d, "SELECT count(*) FROM traffic_hourly") != 1 {
+		t.Fatal("Billing.Sync unexpectedly deleted stale traffic_hourly inline")
+	}
+
+	// Background Maintenance on the same UTC day still executes historical pruning.
+	if err := service.Maintenance(ctx, d, after.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if integer(t, d, "SELECT count(*) FROM agent_reports WHERE report_id='stale-rep'") != 0 {
+		t.Fatal("Maintenance did not prune stale agent_reports")
+	}
+	if integer(t, d, "SELECT count(*) FROM traffic_hourly") != 0 {
+		t.Fatal("Maintenance did not prune stale traffic_hourly")
+	}
+}

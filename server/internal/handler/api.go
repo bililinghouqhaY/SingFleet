@@ -28,9 +28,11 @@ import (
 type API struct {
 	settingsMu sync.Mutex
 	db         *sql.DB
+	readDB     *sql.DB
 	auth       *auth.Auth
 	billing    service.Billing
 	tg         *service.Notifier
+	nodeTokens nodeTokenCache
 }
 type endpoint func(http.ResponseWriter, *http.Request) (any, error)
 type apiError struct {
@@ -65,10 +67,12 @@ func writeAPIError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	switch {
 	case errors.As(err, &maxErr):
-		if g := requestSecGuard(r); g != nil {
-			_ = g.RecordEvent(r.Context(), service.SecurityEventInput{
-				Category: service.SecCatOversizedBody, ClientIP: clientIP(r), Path: r.URL.Path,
-			}, time.Now())
+		if _, isAuthNode := authenticatedNodeID(r); !isAuthNode {
+			if g := requestSecGuard(r); g != nil {
+				_ = g.RecordEvent(r.Context(), service.SecurityEventInput{
+					Category: service.SecCatOversizedBody, ClientIP: clientIP(r), Path: r.URL.Path,
+				}, time.Now())
+			}
 		}
 		e = apiError{http.StatusRequestEntityTooLarge, "request body exceeds size limit"}
 	case errors.As(err, &e):
@@ -141,13 +145,24 @@ func (a *API) require(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), adminKey{}, u)))
 	})
 }
+func (a *API) reader() *sql.DB {
+	if a.readDB != nil {
+		return a.readDB
+	}
+	return a.db
+}
+
 func New(d *sql.DB, c config.Config) (http.Handler, error) {
+	return NewWithReadDB(d, nil, c)
+}
+
+func NewWithReadDB(d, readDB *sql.DB, c config.Config) (http.Handler, error) {
 	authn, err := auth.New(d, c)
 	if err != nil {
 		return nil, err
 	}
 	n := &service.Notifier{DB: d}
-	a := &API{db: d, auth: authn, billing: service.Billing{DB: d, Notifier: n}, tg: n}
+	a := &API{db: d, readDB: readDB, auth: authn, billing: service.Billing{DB: d, Notifier: n}, tg: n}
 	r := chi.NewRouter()
 	r.Use(securityHeaders, middleware.Recoverer, a.ipBanFilter, requestBodyLimit, a.rateLimits)
 	r.NotFound(jsonNotFound)
@@ -311,7 +326,7 @@ func (a *API) subscription(w http.ResponseWriter, r *http.Request, token string,
 	formatName := "mihomo"
 	if mrs {
 		formatName = "mrs"
-		result, err := service.MRSFor(r.Context(), a.db, token, now)
+		result, err := service.MRSFor(r.Context(), a.reader(), token, now)
 		if errors.Is(err, service.ErrSubscription) {
 			a.subscriptionNotFound(w, r, token, mrs)
 			return
@@ -331,7 +346,7 @@ func (a *API) subscription(w http.ResponseWriter, r *http.Request, token string,
 		if norm, err := service.NormalizeSubFormat(rawFormat); err == nil {
 			formatName = norm
 		}
-		result, err := service.SubscriptionFormatted(r.Context(), a.db, token, rawFormat, now)
+		result, err := service.SubscriptionFormatted(r.Context(), a.reader(), token, rawFormat, now)
 		if errors.Is(err, service.ErrSubscriptionFormat) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -386,17 +401,18 @@ func (a *API) resolveSubAuditUser(ctx context.Context, token string, mrs bool) (
 	if token == "" {
 		return 0, "", sql.ErrNoRows
 	}
+	rd := a.reader()
 	var id int64
 	if mrs {
-		err := a.db.QueryRowContext(ctx, "SELECT id FROM users WHERE mrs_token<>'' AND mrs_token=?", token).Scan(&id)
+		err := rd.QueryRowContext(ctx, "SELECT id FROM users WHERE mrs_token<>'' AND mrs_token=?", token).Scan(&id)
 		return id, "mrs", err
 	}
-	err := a.db.QueryRowContext(ctx, "SELECT id FROM users WHERE sub_token=?", token).Scan(&id)
+	err := rd.QueryRowContext(ctx, "SELECT id FROM users WHERE sub_token=?", token).Scan(&id)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return id, "sub", err
 	}
 	var raw string
-	if err := a.db.QueryRowContext(ctx, "SELECT value FROM system_settings WHERE key='legacy_tier_tokens'").Scan(&raw); err != nil {
+	if err := rd.QueryRowContext(ctx, "SELECT value FROM system_settings WHERE key='legacy_tier_tokens'").Scan(&raw); err != nil {
 		return 0, "", err
 	}
 	var aliases map[string]struct {
@@ -406,7 +422,7 @@ func (a *API) resolveSubAuditUser(ctx context.Context, token string, mrs bool) (
 		return 0, "", err
 	}
 	if alias, ok := aliases[token]; ok {
-		err := a.db.QueryRowContext(ctx, "SELECT id FROM users WHERE uid=?", alias.UID).Scan(&id)
+		err := rd.QueryRowContext(ctx, "SELECT id FROM users WHERE uid=?", alias.UID).Scan(&id)
 		return id, "legacy", err
 	}
 	return 0, "", sql.ErrNoRows

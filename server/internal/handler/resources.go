@@ -442,7 +442,12 @@ func (a *API) save(r *http.Request, table string, s resource, create bool) (any,
 		}
 	}
 	if tx != nil {
-		return res, tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+	}
+	if table == "nodes" && create {
+		a.invalidateNodeTokenCache()
 	}
 	return res, nil
 }
@@ -620,7 +625,13 @@ func (a *API) calibrate(r *http.Request, tx *sql.Tx, table string, fields db.Rec
 			delete(res, "reality_short_id")
 		}
 	}
-	return res, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if table == "nodes" && create {
+		a.invalidateNodeTokenCache()
+	}
+	return res, nil
 }
 func (a *API) deleteNode(r *http.Request) (any, error) {
 	ctx, id := r.Context(), chi.URLParam(r, "id")
@@ -652,13 +663,21 @@ func (a *API) deleteNode(r *http.Request) (any, error) {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM nodes WHERE id=?", nodeID); err != nil {
 			return nil, dbError(err)
 		}
-		return db.Record{"ok": true, "deleted": true, "forced": true, "retiring": false}, tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		a.invalidateNodeTokenCache()
+		return db.Record{"ok": true, "deleted": true, "forced": true, "retiring": false}, nil
 	}
 	if lastSeenAt == 0 || (retiringAt > 0 && currentConfigHash == emptyHash) {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM nodes WHERE id=?", nodeID); err != nil {
 			return nil, dbError(err)
 		}
-		return db.Record{"ok": true, "deleted": true, "retiring": false}, tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		a.invalidateNodeTokenCache()
+		return db.Record{"ok": true, "deleted": true, "retiring": false}, nil
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE nodes SET status='disabled', retiring_at=CASE WHEN retiring_at>0 THEN retiring_at ELSE unixepoch() END WHERE id=?", nodeID); err != nil {
 		return nil, dbError(err)

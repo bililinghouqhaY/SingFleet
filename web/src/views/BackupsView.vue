@@ -43,15 +43,18 @@ function statEntries(stats: BackupStats) {
   entries.push({ key: 'settings', label: '设置', value: stats.settings ?? 0 })
   return entries
 }
-const safetyNote = '恢复前系统将自动创建一份「恢复前自动快照」，且不会覆盖您的 Passkey 登录密钥。'
+const safetyNote = '恢复前系统将自动创建一份「恢复前自动快照」。完整备份包含 Passkey 与核心凭据，恢复后将同步还原并清理失效会话。'
 const { data: snapshots, loading, error, load } = useResource(() => items<BackupSnapshot>('backups/snapshots'), [])
 const { busy, run } = useAction()
 const label = ref('')
 const scope = ref<Scope>('full')
 const exportPass = ref('')
 const showPass = ref(false)
+const fullRequiresPass = computed(() => scope.value === 'full')
 const shortPass = computed(() => exportPass.value !== '' && Array.from(exportPass.value).length < 8)
+const missingRequiredPass = computed(() => fullRequiresPass.value && exportPass.value === '')
 const exportEncrypted = computed(() => exportPass.value !== '' && !shortPass.value)
+const exportBlocked = computed(() => shortPass.value || missingRequiredPass.value)
 const picker = ref<HTMLInputElement>()
 const dragOver = ref(false)
 const fileName = ref('')
@@ -66,8 +69,11 @@ const pending = ref<{ snapshot: BackupSnapshot; action: 'restore' | 'delete' | '
 const rollbackScope = ref<Scope>('full')
 const snapshotDownloadPass = ref('')
 const showSnapshotPass = ref(false)
+const snapshotRequiresPass = computed(() => pending.value?.action === 'download' && pending.value.snapshot.scope === 'full')
 const shortSnapshotPass = computed(() => snapshotDownloadPass.value !== '' && Array.from(snapshotDownloadPass.value).length < 8)
+const missingRequiredSnapshotPass = computed(() => snapshotRequiresPass.value && snapshotDownloadPass.value === '')
 const snapshotDownloadEncrypted = computed(() => snapshotDownloadPass.value !== '' && !shortSnapshotPass.value)
+const snapshotDownloadBlocked = computed(() => shortSnapshotPass.value || missingRequiredSnapshotPass.value)
 function resetUpload() {
   fileName.value = fileData.value = decryptPass.value = inspectError.value = ''
   inspection.value = undefined
@@ -191,7 +197,7 @@ function applyAction() {
   const selection = pending.value
   if (!selection) return
   if (selection.action === 'download') {
-    if (shortSnapshotPass.value) return
+    if (snapshotDownloadBlocked.value) return
     return download(selection.snapshot, snapshotDownloadPass.value)
   }
   return run(async () => {
@@ -217,39 +223,42 @@ function applyAction() {
       <fieldset :disabled="busy" class="backup-fields">
         <label>快照标签（可选）<input v-model="label" placeholder="调整配置前备份" /></label>
         <label>备份范围<select v-model="scope">
-          <option value="full">完整备份（节点/线路/用户/MRS/标准订阅/设置）</option>
+          <option value="full">完整备份（节点/线路/用户/Passkey/MRS/标准订阅/设置）</option>
           <option value="mrs">仅 MRS 配置</option>
           <option value="sub">仅标准订阅配置</option>
         </select></label>
         <button class="btn primary" :disabled="loading" @click="saveSnapshot"><Archive :size="16" />保存服务端快照</button>
         <div class="export-fields">
           <div class="export-pass-head">
-            <label for="export-pass">导出口令（可选）</label>
-            <span class="pill" :class="exportEncrypted ? 'mint' : 'amber'">
-              <LockKeyhole v-if="exportEncrypted" :size="12" />
-              {{ exportEncrypted ? 'AES-GCM 加密' : '明文未加密' }}
+            <label for="export-pass">{{ fullRequiresPass ? '导出口令（完整备份必填，≥8 位）' : '导出口令（可选）' }}</label>
+            <span class="pill" :class="exportEncrypted ? 'mint' : fullRequiresPass ? 'rose' : 'amber'">
+              <LockKeyhole v-if="exportEncrypted || fullRequiresPass" :size="12" />
+              {{ exportEncrypted ? 'AES-GCM 加密' : fullRequiresPass ? '必须加密导出' : '明文未加密' }}
             </span>
           </div>
           <div class="with-action">
             <input id="export-pass" v-model="exportPass" :type="showPass ? 'text' : 'password'" autocomplete="new-password"
-              aria-describedby="export-hint" :aria-invalid="shortPass" placeholder="输入 ≥8 位口令以启用加密导出" />
+              :required="fullRequiresPass"
+              aria-describedby="export-hint" :aria-invalid="exportBlocked" :placeholder="fullRequiresPass ? '完整备份含 Passkey 与核心凭据，请输入 ≥8 位加密口令' : '输入 ≥8 位口令以启用加密导出'" />
             <button type="button" class="icon" :aria-label="showPass ? '隐藏导出口令' : '显示导出口令'" @click="showPass = !showPass">
               <component :is="showPass ? EyeOff : Eye" />
             </button>
           </div>
-          <small id="export-hint" :class="{ 'danger-text': shortPass }">
+          <small id="export-hint" :class="{ 'danger-text': shortPass || missingRequiredPass }">
             {{
               shortPass
                 ? '口令至少需要 8 位字符。'
-                : exportEncrypted
-                  ? '将使用 AES-256-GCM 加密导出 .enc.json。'
-                  : '留空将导出明文未加密 .json.gz（包含敏感配置）；填 ≥8 位口令则使用 AES-256-GCM 加密导出 .enc.json。'
+                : missingRequiredPass
+                  ? '完整备份包含 Passkey、节点与用户核心凭据，必须设置 ≥8 位口令进行 AES-256-GCM 加密导出。'
+                  : exportEncrypted
+                    ? '将使用 AES-256-GCM 加密导出 .enc.json。'
+                    : '留空将导出明文未加密 .json.gz；填 ≥8 位口令则使用 AES-256-GCM 加密导出 .enc.json。'
             }}
           </small>
-          <button class="btn" :disabled="shortPass" @click="download()">
-            <LockKeyhole v-if="exportEncrypted" :size="15" />
+          <button class="btn" :disabled="exportBlocked" @click="download()">
+            <LockKeyhole v-if="exportEncrypted || fullRequiresPass" :size="15" />
             <Download v-else :size="16" />
-            {{ exportEncrypted ? '加密导出到本地 (.enc.json)' : '明文导出到本地 (.json.gz)' }}
+            {{ exportEncrypted || fullRequiresPass ? '加密导出到本地 (.enc.json)' : '明文导出到本地 (.json.gz)' }}
           </button>
         </div>
       </fieldset>
@@ -338,10 +347,10 @@ function applyAction() {
     </div>
     <form v-else-if="pending.action === 'download'" class="modal-section" @submit.prevent="applyAction">
       <div class="export-pass-head">
-        <label for="snapshot-download-pass">加密口令（可选，推荐 ≥8 位）</label>
-        <span class="pill" :class="snapshotDownloadEncrypted ? 'mint' : 'amber'">
-          <LockKeyhole v-if="snapshotDownloadEncrypted" :size="12" />
-          {{ snapshotDownloadEncrypted ? 'AES-GCM 加密' : '明文未加密' }}
+        <label for="snapshot-download-pass">{{ snapshotRequiresPass ? '加密口令（完整快照必填，≥8 位）' : '加密口令（可选，推荐 ≥8 位）' }}</label>
+        <span class="pill" :class="snapshotDownloadEncrypted ? 'mint' : snapshotRequiresPass ? 'rose' : 'amber'">
+          <LockKeyhole v-if="snapshotDownloadEncrypted || snapshotRequiresPass" :size="12" />
+          {{ snapshotDownloadEncrypted ? 'AES-GCM 加密' : snapshotRequiresPass ? '必须加密下载' : '明文未加密' }}
         </span>
       </div>
       <div class="with-action">
@@ -350,34 +359,37 @@ function applyAction() {
           v-model="snapshotDownloadPass"
           :type="showSnapshotPass ? 'text' : 'password'"
           autocomplete="new-password"
+          :required="snapshotRequiresPass"
           :disabled="busy"
-          :aria-invalid="shortSnapshotPass"
+          :aria-invalid="snapshotDownloadBlocked"
           aria-describedby="snapshot-download-hint"
-          placeholder="留空则导出明文 .json.gz"
+          :placeholder="snapshotRequiresPass ? '请输入 ≥8 位加密口令' : '留空则导出明文 .json.gz'"
         />
         <button type="button" class="icon" :aria-label="showSnapshotPass ? '隐藏口令' : '显示口令'" @click="showSnapshotPass = !showSnapshotPass">
           <component :is="showSnapshotPass ? EyeOff : Eye" />
         </button>
       </div>
-      <small id="snapshot-download-hint" :class="{ 'danger-text': shortSnapshotPass }">
+      <small id="snapshot-download-hint" :class="{ 'danger-text': shortSnapshotPass || missingRequiredSnapshotPass }">
         {{
           shortSnapshotPass
             ? '口令至少需要 8 位字符。'
-            : snapshotDownloadEncrypted
-              ? '将使用 AES-256-GCM 加密后下载为 .enc.json 文件。'
-              : '未填写口令将导出明文未加密 .json.gz 文件。'
+            : missingRequiredSnapshotPass
+              ? '完整快照包含 Passkey 与核心凭据，禁止明文下载，请输入 ≥8 位加密口令。'
+              : snapshotDownloadEncrypted
+                ? '将使用 AES-256-GCM 加密后下载为 .enc.json 文件。'
+                : '未填写口令将导出明文未加密 .json.gz 文件。'
         }}
       </small>
-      <div v-if="!snapshotDownloadEncrypted" class="plaintext-warning" role="status">
+      <div v-if="!snapshotDownloadEncrypted && !snapshotRequiresPass" class="plaintext-warning" role="status">
         <CircleAlert :size="16" aria-hidden="true" />
-        <span>当前为<strong>明文未加密</strong>下载。快照可能包含节点令牌、用户凭据、线路私钥或私有订阅源，请妥善保管或填写口令启用 AES-GCM 加密。</span>
+        <span>当前为<strong>明文未加密</strong>下载。快照可能包含私有订阅源，请妥善保管或填写口令启用 AES-GCM 加密。</span>
       </div>
       <div class="form-actions">
         <button type="button" class="btn" :disabled="busy" @click="closePending">取消</button>
-        <button class="btn" :class="snapshotDownloadEncrypted ? 'primary' : ''" :disabled="busy || shortSnapshotPass">
-          <LockKeyhole v-if="snapshotDownloadEncrypted" :size="15" />
+        <button class="btn" :class="snapshotDownloadEncrypted ? 'primary' : ''" :disabled="busy || snapshotDownloadBlocked">
+          <LockKeyhole v-if="snapshotDownloadEncrypted || snapshotRequiresPass" :size="15" />
           <Download v-else :size="15" />
-          {{ snapshotDownloadEncrypted ? '加密下载 (.enc.json)' : '明文未加密下载 (.json.gz)' }}
+          {{ snapshotDownloadEncrypted || snapshotRequiresPass ? '加密下载 (.enc.json)' : '明文未加密下载 (.json.gz)' }}
         </button>
       </div>
     </form>

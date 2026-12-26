@@ -425,6 +425,9 @@ if [ "$init" = systemd ]; then
 Description=SingPlane node agent
 After=network-online.target
 Wants=network-online.target
+# Allow repeated crash restarts during OTA trial window so built-in .bak rollback triggers cleanly.
+StartLimitIntervalSec=120
+StartLimitBurst=10
 
 [Service]
 ExecStart=/usr/local/bin/singplane-agent --config /etc/singplane-agent/config.json

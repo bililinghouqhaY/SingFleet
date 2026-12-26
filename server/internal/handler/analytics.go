@@ -59,7 +59,7 @@ func (a *API) beginAnalytics(r *http.Request) (analyticsRead, error) {
 	if err != nil {
 		return analyticsRead{}, err
 	}
-	tx, err := a.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	tx, err := a.reader().BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	return analyticsRead{w, r.Context(), tx}, err
 }
 

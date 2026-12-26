@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"singplane/server/internal/db"
 	"singplane/server/internal/service"
 )
 
@@ -353,5 +354,101 @@ func TestBackupFullStatsAndLegacySubOverridesPreservation(t *testing.T) {
 	}
 	if len(emptyRes.Warnings) != 0 || integer(t, d, "SELECT count(*) FROM user_sub_configs") != 0 {
 		t.Fatalf("new full backup with explicit empty user_sub_configs should clear rows without warning: warnings=%v count=%d", emptyRes.Warnings, integer(t, d, "SELECT count(*) FROM user_sub_configs"))
+	}
+}
+
+func TestBackupBareMetalEncryptedRestoreWithPasskeys(t *testing.T) {
+	ctx := context.Background()
+	src := fixture(t)
+
+	// Populate admin passkey and member passkey on source DB.
+	execSQL(t, src, `INSERT INTO passkey_credentials(id,admin_id,name,credential_json) VALUES('admin-pk-1',1,'AdminKey','{"id":"YWRtaW4"}')`)
+	execSQL(t, src, `INSERT INTO user_passkey_credentials(id,user_id,name,credential_json) VALUES('user-pk-1',1,'AliceKey','{"id":"YWxpY2U"}')`)
+	execSQL(t, src, `UPDATE users SET mrs_token='mrs-alice-1', must_enroll_passkey=0, init_password_hash='' WHERE id=1`)
+
+	gz, scope, err := service.ExportBackup(ctx, src, 0, "full")
+	if err != nil || scope != "full" {
+		t.Fatalf("ExportBackup(full) = %q, %v", scope, err)
+	}
+	enc, err := service.EncryptBackup(gz, "bare-metal-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Open a brand-new bare-metal DB with completely different random secret keys and no users/nodes.
+	dst, err := db.Open(t.TempDir()+"/baremetal.db", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+
+	b, info, err := service.DecodeBackup(ctx, enc, "bare-metal-passphrase")
+	if err != nil || !info.Valid || !info.Encrypted {
+		t.Fatalf("DecodeBackup encrypted full failed: info=%+v err=%v", info, err)
+	}
+	if _, err := service.RestoreBackup(ctx, dst, b, "full", "admin"); err != nil {
+		t.Fatalf("RestoreBackup on bare-metal DB failed: %v", err)
+	}
+	if integer(t, dst, "SELECT count(*) FROM passkey_credentials WHERE id='admin-pk-1'") != 1 {
+		t.Fatal("admin passkey was not restored on bare-metal DB")
+	}
+	if integer(t, dst, "SELECT count(*) FROM user_passkey_credentials WHERE id='user-pk-1'") != 1 {
+		t.Fatal("member passkey was not restored on bare-metal DB")
+	}
+	if integer(t, dst, "SELECT must_enroll_passkey FROM users WHERE username='Alice'") != 0 {
+		t.Fatal("member passkey enrollment state was not preserved on bare-metal DB")
+	}
+
+	mrsRes, err := service.MRSFor(ctx, dst, "mrs-alice-1", 100)
+	if err != nil || len(mrsRes.YAML) == 0 {
+		t.Fatalf("MRSFor after bare-metal restore failed: %v", err)
+	}
+}
+
+func TestBackupLegacyFullRestoreWarnsLockedUsers(t *testing.T) {
+	ctx := context.Background()
+	src := fixture(t)
+	execSQL(t, src, "UPDATE users SET must_enroll_passkey=0, init_password_hash='' WHERE id=1")
+
+	gz, _, err := service.ExportBackup(ctx, src, 0, "full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := service.DecodeBackup(ctx, gz, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Strip new tables to simulate a legacy v1 full backup.
+	b.Admins = nil
+	b.PasskeyCredentials = nil
+	b.UserPasskeyCredentials = nil
+	legacyRaw := resignBackup(t, b)
+	legacy, _, err := service.DecodeBackup(ctx, legacyRaw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dst, err := db.Open(t.TempDir()+"/legacy-dst.db", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+
+	res, err := service.RestoreBackup(ctx, dst, legacy, "full", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if integer(t, dst, "SELECT must_enroll_passkey FROM users WHERE username='Alice'") != 1 {
+		t.Fatal("expected user without passkeys from legacy full backup to require re-enrollment instead of silent lockout")
+	}
+	foundWarning := false
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "Alice") && strings.Contains(w, "user_passkey_credentials") {
+			foundWarning = true
+			break
+		}
+	}
+	if !foundWarning {
+		t.Fatalf("expected restore warning listing Alice for initial-password re-issuance, got %v", res.Warnings)
 	}
 }

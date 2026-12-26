@@ -550,7 +550,7 @@ func TestDisableLegacyShortIDBlockedByUnupgradedNodes(t *testing.T) {
 }
 
 func TestBackupHTTPRejectsInvalidDuplicateAndCollidingShortIDs(t *testing.T) {
-	c, _, recovery := setup(t)
+	c, d, recovery := setup(t)
 	login(c, recovery)
 
 	c.call("POST", "/api/v1/admin/nodes", `{"code":"n1","name":"Node 1"}`, 200)
@@ -558,7 +558,10 @@ func TestBackupHTTPRejectsInvalidDuplicateAndCollidingShortIDs(t *testing.T) {
 	c.call("POST", "/api/v1/admin/users", `{"username":"Alice","uid":"alice"}`, 200)
 	c.call("POST", "/api/v1/admin/users", `{"username":"Bob","uid":"bob"}`, 200)
 
-	gz := c.call("POST", backups+"/export", `{"scope":"full"}`, 200).Body.Bytes()
+	gz, _, err := service.ExportBackup(t.Context(), d, 0, "full")
+	if err != nil {
+		t.Fatal(err)
+	}
 	plain := gunzipBackup(t, gz)
 
 	resign := func(t *testing.T, mutate func(*service.Backup)) []byte {

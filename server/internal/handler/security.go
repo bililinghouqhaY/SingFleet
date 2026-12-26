@@ -5,6 +5,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +21,6 @@ import (
 	"singplane/server/internal/auth"
 	"singplane/server/internal/db"
 	"singplane/server/internal/service"
-	"strconv"
 )
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -177,20 +178,132 @@ func (a *API) authRateKey(r *http.Request, member bool) (string, error) {
 	return rateLimitIP(r) + "|" + hex.EncodeToString(hash[:]), nil
 }
 
+const nodeTokenCacheTTL = 30 * time.Second
+
+// nodeTokenCache maps sha256(node_token) -> node_id purely in memory so
+// unauthenticated or forged Bearer probes never trigger per-request SQLite reads.
+type nodeTokenCache struct {
+	mu          sync.RWMutex
+	refreshMu   sync.Mutex
+	loadedAt    time.Time
+	invalidated bool
+	tokens      map[[32]byte]int64
+}
+
+func (c *nodeTokenCache) invalidate() {
+	c.mu.Lock()
+	c.invalidated = true
+	c.mu.Unlock()
+}
+
+func (c *nodeTokenCache) isFreshLocked(now time.Time) bool {
+	return !c.loadedAt.IsZero() && !c.invalidated && now.Before(c.loadedAt.Add(nodeTokenCacheTTL))
+}
+
+func (c *nodeTokenCache) refresh(ctx context.Context, d *sql.DB, now time.Time) {
+	if d == nil {
+		return
+	}
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	c.mu.RLock()
+	fresh := c.isFreshLocked(now)
+	c.mu.RUnlock()
+	if fresh {
+		return
+	}
+	rows, err := d.QueryContext(ctx, "SELECT id, node_token FROM nodes WHERE node_token <> ''")
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	next := make(map[[32]byte]int64)
+	for rows.Next() {
+		var id int64
+		var token string
+		if err := rows.Scan(&id, &token); err != nil {
+			return
+		}
+		if token != "" {
+			next[sha256.Sum256([]byte(token))] = id
+		}
+	}
+	if rows.Err() != nil {
+		return
+	}
+	c.mu.Lock()
+	c.tokens = next
+	c.loadedAt = now
+	c.invalidated = false
+	c.mu.Unlock()
+}
+
+func (c *nodeTokenCache) lookup(ctx context.Context, d *sql.DB, token string, now time.Time) (int64, bool) {
+	if token == "" {
+		return 0, false
+	}
+	c.mu.RLock()
+	fresh := c.isFreshLocked(now)
+	c.mu.RUnlock()
+	if !fresh {
+		c.refresh(ctx, d, now)
+	}
+	sum := sha256.Sum256([]byte(token))
+	c.mu.RLock()
+	id, ok := c.tokens[sum]
+	c.mu.RUnlock()
+	return id, ok && id > 0
+}
+
+func extractBearerToken(r *http.Request) string {
+	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return token
+}
+
 type secGuardKey struct{}
+type authenticatedNodeIDKey struct{}
 
 func requestSecGuard(r *http.Request) *service.SecurityGuard {
 	g, _ := r.Context().Value(secGuardKey{}).(*service.SecurityGuard)
 	return g
 }
 
+func authenticatedNodeID(r *http.Request) (int64, bool) {
+	id, ok := r.Context().Value(authenticatedNodeIDKey{}).(int64)
+	return id, ok && id > 0
+}
+
+func (a *API) lookupNodeToken(ctx context.Context, token string, now time.Time) (int64, bool) {
+	return a.nodeTokens.lookup(ctx, a.db, token, now)
+}
+
+func (a *API) invalidateNodeTokenCache() {
+	a.nodeTokens.invalidate()
+}
+
 func (a *API) ipBanFilter(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g := a.secGuard()
-		r = r.WithContext(context.WithValue(r.Context(), secGuardKey{}, g))
+		ctx := context.WithValue(r.Context(), secGuardKey{}, g)
+		r = r.WithContext(ctx)
 		if r.URL.Path == "/healthz" {
 			next.ServeHTTP(w, r)
 			return
+		}
+		// Legitimate agent heartbeats must never be locked out when a proxy client
+		// using the same egress IP triggers ip_bans on /sub/ or /mrs/.
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/agent/sync" {
+			if token := extractBearerToken(r); token != "" {
+				if nodeID, ok := a.lookupNodeToken(r.Context(), token, time.Now()); ok {
+					r = r.WithContext(context.WithValue(r.Context(), authenticatedNodeIDKey{}, nodeID))
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			r = r.WithContext(context.WithValue(r.Context(), authenticatedNodeIDKey{}, int64(0)))
 		}
 		ip := service.ExtractClientIP(r)
 		if banned, retryAfter := g.IsBanned(r.Context(), ip, time.Now()); banned {
@@ -212,6 +325,8 @@ func (a *API) rateLimits(next http.Handler) http.Handler {
 		var l, ipLimiter *limiter
 		ipKey := rateLimitIP(r)
 		key := ipKey
+		isAuthenticatedNode := false
+		now := time.Now()
 		switch p := r.URL.Path; {
 		case strings.HasPrefix(p, "/api/v1/auth/"):
 			l, ipLimiter = admin, adminIP
@@ -225,15 +340,26 @@ func (a *API) rateLimits(next http.Handler) http.Handler {
 			l = sub
 		case p == "/api/v1/agent/sync":
 			l = agentSync
+			nodeID, matched := authenticatedNodeID(r)
+			if !matched && r.Context().Value(authenticatedNodeIDKey{}) == nil && r.Method == http.MethodPost {
+				if token := extractBearerToken(r); token != "" {
+					nodeID, matched = a.lookupNodeToken(r.Context(), token, now)
+				}
+			}
+			if matched {
+				key = "node:" + strconv.FormatInt(nodeID, 10)
+				isAuthenticatedNode = true
+			}
 		}
-		now := time.Now()
 		rejectRateLimit := func() {
-			_ = a.secGuard().RecordEvent(r.Context(), service.SecurityEventInput{
-				Category: service.SecCatRateLimit,
-				Severity: "warn",
-				ClientIP: service.ExtractClientIP(r),
-				Path:     r.URL.Path,
-			}, now)
+			if !isAuthenticatedNode {
+				_ = a.secGuard().RecordEvent(r.Context(), service.SecurityEventInput{
+					Category: service.SecCatRateLimit,
+					Severity: "warn",
+					ClientIP: service.ExtractClientIP(r),
+					Path:     r.URL.Path,
+				}, now)
+			}
 			write(w, 429, db.Record{"error": "rate limit exceeded"})
 		}
 		if ipLimiter != nil && !ipLimiter.allow(ipKey, now) {
