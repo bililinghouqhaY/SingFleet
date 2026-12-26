@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS subscription_access_logs (
  kind TEXT NOT NULL CHECK(kind IN ('sub','mrs','legacy')),
  format TEXT NOT NULL DEFAULT 'mihomo',
  client_ip_hash TEXT NOT NULL, ip_masked TEXT NOT NULL, ip_prefix TEXT NOT NULL,
+ ip_raw TEXT NOT NULL DEFAULT '',
  user_agent TEXT NOT NULL DEFAULT '', client_family TEXT NOT NULL DEFAULT 'unknown',
  status_code INTEGER NOT NULL DEFAULT 200, anomaly_reason TEXT NOT NULL DEFAULT '',
  created_at INTEGER NOT NULL DEFAULT (unixepoch())
@@ -42,6 +43,9 @@ func EnsureSubAuditSchema(ctx context.Context, exec interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }) error {
 	if _, err := exec.ExecContext(ctx, SubAuditSchemaSQL); err != nil {
+		return err
+	}
+	if _, err := exec.ExecContext(ctx, "ALTER TABLE subscription_access_logs ADD COLUMN ip_raw TEXT NOT NULL DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 		return err
 	}
 	_, err := exec.ExecContext(ctx, "INSERT OR IGNORE INTO system_settings(key,value) VALUES('_sub_audit_key',?)", db.Token())
@@ -153,6 +157,10 @@ func RecordSubAccess(ctx context.Context, d *sql.DB, notifier *Notifier, ev SubA
 	if addr := parseAuditIP(ev.ClientIP); addr.IsValid() {
 		ip = addr.String()
 	}
+	rawIP := ""
+	if ip != "unknown" {
+		rawIP = ip
+	}
 	masked, prefix := MaskAndPrefixIP(ip)
 	rawUA := uaSecretPattern.ReplaceAllString(ev.UserAgent, "[redacted]")
 	if ip != "unknown" {
@@ -179,9 +187,9 @@ func RecordSubAccess(ctx context.Context, d *sql.DB, notifier *Notifier, ev SubA
 	}
 	var id, timestamp int64
 	err = tx.QueryRowContext(ctx, `INSERT INTO subscription_access_logs
-		(user_id,kind,format,client_ip_hash,ip_masked,ip_prefix,user_agent,client_family,status_code)
-		VALUES(?,?,?,?,?,?,?,?,?) RETURNING id,created_at`, ev.UserID, ev.Kind, ev.Format,
-		HashClientIP(key, ip), masked, prefix, ua, family, ev.StatusCode).Scan(&id, &timestamp)
+		(user_id,kind,format,client_ip_hash,ip_masked,ip_prefix,ip_raw,user_agent,client_family,status_code)
+		VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id,created_at`, ev.UserID, ev.Kind, ev.Format,
+		HashClientIP(key, ip), masked, prefix, rawIP, ua, family, ev.StatusCode).Scan(&id, &timestamp)
 	if err != nil {
 		return err
 	}
@@ -230,6 +238,7 @@ type SubAuditFilter struct {
 	UserID      int64
 	Kind        string
 	AnomalyOnly bool
+	RevealIP    bool
 }
 
 type SubAuditSummary struct {
@@ -252,6 +261,8 @@ type SubAuditUserRisk struct {
 	LastPullAt        int64  `json:"last_pull_at"`
 	LastClientFamily  string `json:"last_client_family"`
 	LastIPMasked      string `json:"last_ip_masked"`
+	LastIPRaw         string `json:"last_ip_raw,omitempty"`
+	HasFullIP         bool   `json:"has_full_ip"`
 	RiskLevel         string `json:"risk_level"`
 }
 
@@ -263,6 +274,8 @@ type SubAuditLogEntry struct {
 	Kind          string `json:"kind"`
 	Format        string `json:"format"`
 	IPMasked      string `json:"ip_masked"`
+	IPRaw         string `json:"ip_raw,omitempty"`
+	HasFullIP     bool   `json:"has_full_ip"`
 	ClientFamily  string `json:"client_family"`
 	UserAgent     string `json:"user_agent"`
 	StatusCode    int    `json:"status_code"`
@@ -278,10 +291,14 @@ type SubAuditResult struct {
 }
 
 func QueryUserSubAudit(ctx context.Context, d *sql.DB, userID int64, hours int) (SubAuditResult, error) {
+	return QueryUserSubAuditWithReveal(ctx, d, userID, hours, false)
+}
+
+func QueryUserSubAuditWithReveal(ctx context.Context, d *sql.DB, userID int64, hours int, revealIP bool) (SubAuditResult, error) {
 	if userID <= 0 {
 		return SubAuditResult{}, fmt.Errorf("invalid user ID")
 	}
-	return QuerySubAudit(ctx, d, SubAuditFilter{UserID: userID, Hours: hours})
+	return QuerySubAudit(ctx, d, SubAuditFilter{UserID: userID, Hours: hours, RevealIP: revealIP})
 }
 
 func QuerySubAudit(ctx context.Context, d *sql.DB, filter SubAuditFilter) (SubAuditResult, error) {
@@ -322,7 +339,8 @@ func QuerySubAudit(ctx context.Context, d *sql.DB, filter SubAuditFilter) (SubAu
 		(PARTITION BY user_id ORDER BY created_at DESC,id DESC) AS recency`+source+`)
 		SELECT u.id,u.uid,u.username,u.tier,count(*),count(DISTINCT ip_prefix),count(DISTINCT user_agent),
 		count(*) FILTER (WHERE anomaly_reason<>'') AS anomalies,max(r.created_at),
-		max(client_family) FILTER (WHERE recency=1),max(ip_masked) FILTER (WHERE recency=1)
+		max(client_family) FILTER (WHERE recency=1),max(ip_masked) FILTER (WHERE recency=1),
+		COALESCE(max(ip_raw) FILTER (WHERE recency=1),'')
 		FROM ranked r JOIN users u ON u.id=r.user_id GROUP BY r.user_id
 		ORDER BY anomalies DESC,max(r.created_at) DESC,u.id`, args...)
 	if err != nil {
@@ -331,9 +349,14 @@ func QuerySubAudit(ctx context.Context, d *sql.DB, filter SubAuditFilter) (SubAu
 	defer rows.Close()
 	for rows.Next() {
 		u := SubAuditUserRisk{RiskLevel: "normal"}
+		var lastIPRaw string
 		if err := rows.Scan(&u.UserID, &u.UID, &u.Username, &u.Tier, &u.PullsWindow, &u.DistinctIPsWindow,
-			&u.DistinctUAsWindow, &u.AnomalyCount, &u.LastPullAt, &u.LastClientFamily, &u.LastIPMasked); err != nil {
+			&u.DistinctUAsWindow, &u.AnomalyCount, &u.LastPullAt, &u.LastClientFamily, &u.LastIPMasked, &lastIPRaw); err != nil {
 			return result, err
+		}
+		u.HasFullIP = lastIPRaw != ""
+		if filter.RevealIP {
+			u.LastIPRaw = lastIPRaw
 		}
 		switch {
 		case u.AnomalyCount >= 2:
@@ -347,7 +370,7 @@ func QuerySubAudit(ctx context.Context, d *sql.DB, filter SubAuditFilter) (SubAu
 		return result, err
 	}
 	logs, err := tx.QueryContext(ctx, `WITH recent AS (SELECT l.*`+source+` ORDER BY l.created_at DESC,l.id DESC LIMIT 200)
-		SELECT r.id,r.user_id,u.uid,u.username,r.kind,r.format,r.ip_masked,r.client_family,r.user_agent,r.status_code,r.anomaly_reason,r.created_at
+		SELECT r.id,r.user_id,u.uid,u.username,r.kind,r.format,r.ip_masked,r.ip_raw,r.client_family,r.user_agent,r.status_code,r.anomaly_reason,r.created_at
 		FROM recent r JOIN users u ON u.id=r.user_id ORDER BY r.created_at DESC,r.id DESC`, args...)
 	if err != nil {
 		return result, err
@@ -355,9 +378,14 @@ func QuerySubAudit(ctx context.Context, d *sql.DB, filter SubAuditFilter) (SubAu
 	defer logs.Close()
 	for logs.Next() {
 		var l SubAuditLogEntry
-		if err := logs.Scan(&l.ID, &l.UserID, &l.UID, &l.Username, &l.Kind, &l.Format, &l.IPMasked, &l.ClientFamily, &l.UserAgent,
+		var rawIP string
+		if err := logs.Scan(&l.ID, &l.UserID, &l.UID, &l.Username, &l.Kind, &l.Format, &l.IPMasked, &rawIP, &l.ClientFamily, &l.UserAgent,
 			&l.StatusCode, &l.AnomalyReason, &l.CreatedAt); err != nil {
 			return result, err
+		}
+		l.HasFullIP = rawIP != ""
+		if filter.RevealIP {
+			l.IPRaw = rawIP
 		}
 		result.Logs = append(result.Logs, l)
 	}

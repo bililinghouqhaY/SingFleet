@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"gopkg.in/yaml.v3"
 	"singplane/server/internal/db"
 )
 
@@ -217,7 +216,7 @@ func buildUserEndpointProxies(u db.Record, endpoints []db.Record, prefix string,
 			p["flow"] = e["vless_flow"]
 			p["network"] = "tcp"
 			if e["reality_public_key"] != "" {
-				p["reality-opts"] = map[string]any{"public-key": e["reality_public_key"], "short-id": e["reality_short_id"]}
+				p["reality-opts"] = map[string]any{"public-key": e["reality_public_key"], "short-id": effectiveRealityShortID(u, e)}
 			}
 		} else {
 			p["password"] = u["hy2_password"]
@@ -270,6 +269,7 @@ type subSnapshot struct {
 	userRow   db.Record
 	endpoints []db.Record
 	member    subMember
+	layers    []MRSLayer
 }
 
 func loadSubSnapshot(ctx context.Context, q db.Querier, u subMember, req MRSPreviewRequest) (subSnapshot, error) {
@@ -283,20 +283,35 @@ func loadSubSnapshot(ctx context.Context, q db.Querier, u subMember, req MRSPrev
 			settings[key] = *value
 		}
 	}
+	if req.LayerOverride != nil {
+		o := *req.LayerOverride
+		o.CustomConfig = nil
+		o.Normalize()
+		snap.layers = []MRSLayer{{Enabled: true, Override: o}}
+	} else if u.ID != 0 {
+		if req.LayerIDs != nil {
+			snap.layers, err = LoadMRSLayersByIDs(ctx, q, "sub", *req.LayerIDs)
+		} else {
+			snap.layers, err = LoadUserActiveMRSLayers(ctx, q, "sub", u.ID)
+		}
+		if err != nil {
+			return snap, err
+		}
+	}
 	if u.ID != 0 {
-		users, err := db.Rows(ctx, q, "SELECT id,uid,tier,proxy_uuid,hy2_password,anytls_password FROM users WHERE id=?", u.ID)
+		users, err := db.Rows(ctx, q, "SELECT id,uid,tier,proxy_uuid,hy2_password,anytls_password,reality_short_id FROM users WHERE id=?", u.ID)
 		if err != nil {
 			return snap, err
 		}
 		if len(users) > 0 {
 			snap.userRow = users[0]
-			snap.endpoints, err = db.Rows(ctx, q, "SELECT e.*"+activeEndpoints+" AND e.allow_"+u.Tier+"=1 ORDER BY e.sort_order,e.id")
+			snap.endpoints, err = db.Rows(ctx, q, "SELECT e.*,p.agent_version AS physical_agent_version"+activeEndpoints+" AND e.allow_"+u.Tier+"=1 ORDER BY e.sort_order,e.id")
 			if err != nil {
 				return snap, err
 			}
 		}
 	} else {
-		snap.endpoints, err = db.Rows(ctx, q, "SELECT e.*"+activeEndpoints+" ORDER BY e.sort_order,e.id")
+		snap.endpoints, err = db.Rows(ctx, q, "SELECT e.*,p.agent_version AS physical_agent_version"+activeEndpoints+" ORDER BY e.sort_order,e.id")
 		if err != nil {
 			return snap, err
 		}
@@ -326,7 +341,7 @@ func (snap subSnapshot) render(req MRSPreviewRequest, redact bool) (MRSPreview, 
 	if req.Mode != "" {
 		mode = req.Mode
 	}
-	c, err := effectiveMRS(global, o, mode)
+	c, err := effectiveMRSWithLayers(global, snap.layers, o, mode)
 	if err != nil {
 		return result, err
 	}
@@ -372,7 +387,7 @@ func (snap subSnapshot) render(req MRSPreviewRequest, redact bool) (MRSPreview, 
 	if err = injectPanelRoute(doc, settings, inlineNames, ""); err != nil {
 		return result, err
 	}
-	data, err := yaml.Marshal(doc)
+	data, err := marshalMihomoYAML(doc)
 	if err != nil {
 		return result, err
 	}
@@ -419,7 +434,26 @@ func RenderSubPreview(ctx context.Context, d *sql.DB, req MRSPreviewRequest) (MR
 	if err := tx.Commit(); err != nil {
 		return MRSPreview{}, err
 	}
-	return snap.render(req, req.RedactToken == nil || *req.RedactToken)
+	preview, err := snap.render(req, req.RedactToken == nil || *req.RedactToken)
+	if err != nil {
+		return MRSPreview{}, err
+	}
+	if MihomoValidationEnabled() {
+		checkSnap := snap
+		if checkSnap.member.SubToken == "" {
+			checkSnap.member.SubToken = strings.Repeat("x", 43)
+		}
+		if checkDoc, checkErr := checkSnap.render(req, false); checkErr == nil {
+			preview.Validation = CheckMihomoYAMLForPreview(ctx, checkDoc.YAML)
+		} else {
+			preview.Validation = &MihomoValidation{
+				Enabled: true,
+				OK:      false,
+				Error:   sanitizeMihomoError(checkErr.Error(), ""),
+			}
+		}
+	}
+	return preview, nil
 }
 
 func ValidateSubPublication(ctx context.Context, tx *sql.Tx, req MRSPreviewRequest) error {
@@ -433,16 +467,23 @@ func ValidateSubPublication(ctx context.Context, tx *sql.Tx, req MRSPreviewReque
 	if req.UserID == 0 {
 		snap.member.SubToken = strings.Repeat("x", 43)
 	}
-	_, err = snap.render(req, true)
-	return err
+	doc, err := snap.render(req, false)
+	if err != nil {
+		return err
+	}
+	if _, err := ValidateMihomoYAML(ctx, doc.YAML); err != nil {
+		return err
+	}
+	return nil
 }
 
-func RenderStandardSubscription(settings map[string]string, userRow db.Record, endpoints []db.Record, u subMember) ([]byte, error) {
+func RenderStandardSubscription(settings map[string]string, userRow db.Record, endpoints []db.Record, u subMember, layers []MRSLayer) ([]byte, error) {
 	snap := subSnapshot{
 		settings:  settings,
 		userRow:   userRow,
 		endpoints: endpoints,
 		member:    u,
+		layers:    layers,
 	}
 	res, err := snap.render(MRSPreviewRequest{}, false)
 	if err != nil {

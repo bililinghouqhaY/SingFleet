@@ -17,6 +17,7 @@ const props = defineProps<{
   globalCustomProxies?: MRSCustomProxy[]
   disabledCustomProxies?: string[]
   customProxyOrder?: string[]
+  hideBuiltinPrefix?: boolean
 }>()
 const emit = defineEmits<{
   'update:builtinProvider': [value: MRSBuiltinProvider]
@@ -199,7 +200,7 @@ function addProxy() {
 
 <template>
   <div class="providers">
-    <section class="glass panel">
+    <section v-if="!hideBuiltinPrefix" class="glass panel">
       <header class="card-head"><h3 class="card-title"><Rss :size="17" />{{ variant === 'sub' ? 'SingPlane 内联节点' : 'SingPlane 订阅源' }}</h3></header>
       <div v-if="mode === 'global' && builtinProvider" class="fields">
         <label class="check-row span"><input type="checkbox" :checked="builtinProvider.enabled" @change="updateGlobal({ enabled: checked($event) })">{{ variant === 'sub' ? '在标准订阅中嵌入用户的 SingPlane 线路节点' : '启用订阅源' }}</label>

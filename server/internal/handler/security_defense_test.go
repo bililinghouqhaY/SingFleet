@@ -286,3 +286,224 @@ func TestIPv6SubscriptionBruteforceAutoBanAndRateLimit(t *testing.T) {
 		t.Fatalf("same /64 after 20 requests returned %d, want 429", limited.Code)
 	}
 }
+
+func TestSecurityCenterRevealFullIPOptIn(t *testing.T) {
+	ctx := context.Background()
+	a := auditAPI(t)
+	if err := service.EnsureSecurityDefenseSchema(ctx, a.db); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { securityGuards.Delete(a.db) })
+	if _, err := a.db.ExecContext(ctx, `UPDATE system_settings SET value='3' WHERE key='token_bruteforce_threshold'`); err != nil {
+		t.Fatal(err)
+	}
+
+	r := chi.NewRouter()
+	r.Route("/api/v1/admin/security", func(r chi.Router) {
+		r.Get("/overview", wrap(a.securityOverview))
+		r.Get("/bans", wrap(a.listSecurityBans))
+		r.Post("/bans", wrap(a.createSecurityBan))
+	})
+
+	doReq := func(method, path, body string, wantStatus int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(method, "/api/v1/admin/security/"+path, strings.NewReader(body)))
+		if w.Code != wantStatus {
+			t.Fatalf("%s %s returned %d, want %d: %s", method, path, w.Code, wantStatus, w.Body.String())
+		}
+		return w.Body.String()
+	}
+
+	const (
+		ipv4     = "198.51.100.42"
+		ipv6     = "2001:db8:abcd:1234::99"
+		cidr     = "203.0.113.0/24"
+		cidrHost = "203.0.113.77/24"
+	)
+	now := time.Now()
+	for range 3 {
+		if err := a.secGuard().RecordEvent(ctx, service.SecurityEventInput{
+			Category: service.SecCatTokenBruteforce,
+			Severity: "high",
+			ClientIP: ipv4,
+			Path:     "/sub/secret-v4",
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.secGuard().RecordEvent(ctx, service.SecurityEventInput{
+			Category: service.SecCatTokenBruteforce,
+			Severity: "high",
+			ClientIP: ipv6,
+			Path:     "/sub/secret-v6",
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Manual CIDR ban should normalize to canonical masked prefix (203.0.113.0/24) and keep ip_raw hidden in response.
+	manualResp := doReq(http.MethodPost, "bans", fmt.Sprintf(`{"ip":%q,"reason":"manual cidr block","duration_minutes":60}`, cidrHost), 200)
+	if strings.Contains(manualResp, `"ip_raw"`) {
+		t.Fatalf("POST bans leaked ip_raw: %s", manualResp)
+	}
+	var manualBan service.IPBanRecord
+	if err := json.Unmarshal([]byte(manualResp), &manualBan); err != nil {
+		t.Fatal(err)
+	}
+	if !manualBan.HasFullIP || manualBan.IPRaw != "" {
+		t.Fatalf("unexpected manual ban record: %+v", manualBan)
+	}
+
+	wantV4Mask, _ := service.MaskAndPrefixIP(ipv4)
+	wantV6Mask, _ := service.MaskAndPrefixIP(ipv6)
+	wantCIDRMask, _ := service.MaskAndPrefixIP("203.0.113.0")
+	wantCIDRMask += "/24"
+
+	// Default GET overview and GET bans MUST NOT leak raw IPs or ip_raw key, while reporting has_full_ip: true.
+	defaultOverviewRaw := doReq(http.MethodGet, "overview", "", 200)
+	for _, forbidden := range []string{ipv4, ipv6, `"ip_raw"`} {
+		if strings.Contains(defaultOverviewRaw, forbidden) {
+			t.Fatalf("default overview leaked %q: %s", forbidden, defaultOverviewRaw)
+		}
+	}
+	var defaultOverview service.SecurityOverview
+	if err := json.Unmarshal([]byte(defaultOverviewRaw), &defaultOverview); err != nil {
+		t.Fatal(err)
+	}
+	if len(defaultOverview.Events) != 6 || len(defaultOverview.Bans) != 3 {
+		t.Fatalf("unexpected default overview counts: events=%d bans=%d", len(defaultOverview.Events), len(defaultOverview.Bans))
+	}
+	for _, ev := range defaultOverview.Events {
+		if !ev.HasFullIP || ev.IPRaw != "" || (ev.IPMasked != wantV4Mask && ev.IPMasked != wantV6Mask) {
+			t.Fatalf("unexpected default event: %+v", ev)
+		}
+	}
+	for _, ban := range defaultOverview.Bans {
+		if !ban.HasFullIP || ban.IPRaw != "" || (ban.IPMasked != wantV4Mask && ban.IPMasked != wantV6Mask && ban.IPMasked != wantCIDRMask) {
+			t.Fatalf("unexpected default overview ban: %+v", ban)
+		}
+	}
+
+	defaultBansRaw := doReq(http.MethodGet, "bans", "", 200)
+	for _, forbidden := range []string{ipv4, ipv6, `"ip_raw"`} {
+		if strings.Contains(defaultBansRaw, forbidden) {
+			t.Fatalf("default bans leaked %q: %s", forbidden, defaultBansRaw)
+		}
+	}
+	var defaultBans []service.IPBanRecord
+	if err := json.Unmarshal([]byte(defaultBansRaw), &defaultBans); err != nil {
+		t.Fatal(err)
+	}
+	if len(defaultBans) != 3 {
+		t.Fatalf("expected 3 bans, got %d", len(defaultBans))
+	}
+	for _, ban := range defaultBans {
+		if !ban.HasFullIP || ban.IPRaw != "" {
+			t.Fatalf("unexpected default ban: %+v", ban)
+		}
+	}
+
+	// Simulate legacy rows with empty ip_raw in both security_events and ip_bans.
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO security_events
+		(category,severity,ip_hash,ip_masked,ip_prefix,ip_raw,path,detail,action_taken,created_at)
+		VALUES ('auth_failure','warn','legacy-ev-hash','192.0.2.*','192.0.2.0/24','','/login','authentication failed','',?)`, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO ip_bans
+		(ip_hash,ip_masked,ip_prefix,ip_raw,reason,source,hit_count,expires_at,created_at)
+		VALUES ('legacy-ban-hash','192.0.2.*','192.0.2.0/24','','legacy ban','manual',1,0,?)`, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Opt-in reveal_ip=1 and reveal_ip=true on overview and bans.
+	for _, qParam := range []string{"reveal_ip=1", "reveal_ip=true"} {
+		overviewRaw := doReq(http.MethodGet, "overview?"+qParam, "", 200)
+		var overview service.SecurityOverview
+		if err := json.Unmarshal([]byte(overviewRaw), &overview); err != nil {
+			t.Fatal(err)
+		}
+		seenEventRaw := map[string]int{}
+		legacyEventFound := false
+		for _, ev := range overview.Events {
+			if ev.IPMasked == "192.0.2.*" {
+				legacyEventFound = true
+				if ev.HasFullIP || ev.IPRaw != "" {
+					t.Fatalf("legacy event should not have full IP (%s): %+v", qParam, ev)
+				}
+				continue
+			}
+			if !ev.HasFullIP || ev.IPRaw == "" {
+				t.Fatalf("expected revealed event IP (%s): %+v", qParam, ev)
+			}
+			seenEventRaw[ev.IPRaw]++
+		}
+		if !legacyEventFound || seenEventRaw[ipv4] != 3 || seenEventRaw[ipv6] != 3 {
+			t.Fatalf("unexpected revealed events (%s): legacy=%t counts=%v", qParam, legacyEventFound, seenEventRaw)
+		}
+
+		// Verify raw JSON omits ip_raw on legacy event and legacy ban objects.
+		var rawOverviewObj struct {
+			Events []map[string]any `json:"events"`
+			Bans   []map[string]any `json:"bans"`
+		}
+		if err := json.Unmarshal([]byte(overviewRaw), &rawOverviewObj); err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range rawOverviewObj.Events {
+			if ev["ip_masked"] == "192.0.2.*" {
+				if _, exists := ev["ip_raw"]; exists {
+					t.Fatalf("legacy event JSON must omit ip_raw (%s): %v", qParam, ev)
+				}
+				if has, ok := ev["has_full_ip"].(bool); !ok || has {
+					t.Fatalf("legacy event JSON must have has_full_ip=false (%s): %v", qParam, ev)
+				}
+			}
+		}
+		for _, ban := range rawOverviewObj.Bans {
+			if ban["ip_masked"] == "192.0.2.*" {
+				if _, exists := ban["ip_raw"]; exists {
+					t.Fatalf("legacy ban JSON must omit ip_raw (%s): %v", qParam, ban)
+				}
+				if has, ok := ban["has_full_ip"].(bool); !ok || has {
+					t.Fatalf("legacy ban JSON must have has_full_ip=false (%s): %v", qParam, ban)
+				}
+			}
+		}
+
+		bansRaw := doReq(http.MethodGet, "bans?"+qParam, "", 200)
+		var bans []service.IPBanRecord
+		if err := json.Unmarshal([]byte(bansRaw), &bans); err != nil {
+			t.Fatal(err)
+		}
+		seenBanRaw := map[string]bool{}
+		legacyBanFound := false
+		for _, ban := range bans {
+			if ban.IPMasked == "192.0.2.*" {
+				legacyBanFound = true
+				if ban.HasFullIP || ban.IPRaw != "" {
+					t.Fatalf("legacy ban should not have full IP (%s): %+v", qParam, ban)
+				}
+				continue
+			}
+			if !ban.HasFullIP || ban.IPRaw == "" {
+				t.Fatalf("expected revealed ban IP (%s): %+v", qParam, ban)
+			}
+			seenBanRaw[ban.IPRaw] = true
+		}
+		if !legacyBanFound || !seenBanRaw[ipv4] || !seenBanRaw[ipv6] || !seenBanRaw[cidr] {
+			t.Fatalf("unexpected revealed bans (%s): legacy=%t seen=%v", qParam, legacyBanFound, seenBanRaw)
+		}
+
+		var rawBanList []map[string]any
+		if err := json.Unmarshal([]byte(bansRaw), &rawBanList); err != nil {
+			t.Fatal(err)
+		}
+		for _, ban := range rawBanList {
+			if ban["ip_masked"] == "192.0.2.*" {
+				if _, exists := ban["ip_raw"]; exists {
+					t.Fatalf("legacy ban list JSON must omit ip_raw (%s): %v", qParam, ban)
+				}
+			}
+		}
+	}
+}

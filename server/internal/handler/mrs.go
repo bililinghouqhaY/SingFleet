@@ -22,6 +22,7 @@ func (a *API) mrsRoutes(r chi.Router) {
 	r.Get("/users", wrap(a.mrsUsers))
 	r.Get("/users/{id}", wrap(a.mrsUser))
 	r.Put("/users/{id}", wrap(a.saveMRSUser))
+	a.layerRoutes(r, "mrs")
 }
 
 func mrsURL(domain, token string, enabled bool) string {
@@ -183,6 +184,9 @@ func (a *API) mrsUserRecords(r *http.Request, single bool) ([]db.Record, error) 
 	if err != nil {
 		return nil, err
 	}
+	if err := a.attachUserLayerIDs(r, items, "mrs"); err != nil {
+		return nil, err
+	}
 	for _, item := range items {
 		if single {
 			if expected := r.URL.Query().Get("expected_uid"); expected != "" && expected != item["uid"] {
@@ -243,6 +247,7 @@ func (a *API) saveMRSUser(_ http.ResponseWriter, r *http.Request) (any, error) {
 		Mode              string                   `json:"mode"`
 		NodePrefix        string                   `json:"node_prefix"`
 		Override          *service.UserMRSOverride `json:"override"`
+		LayerIDs          *[]int64                 `json:"layer_ids"`
 	}
 	if err := decode(r, &b); err != nil {
 		return nil, err
@@ -270,8 +275,13 @@ func (a *API) saveMRSUser(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if b.ExpectedUpdatedAt != nil && *b.ExpectedUpdatedAt != updated {
 		return nil, apiError{409, "MRS configuration has changed"}
 	}
-	if err = service.ValidateMRSPublication(ctx, tx, service.MRSPreviewRequest{UserID: id, UserOverride: b.Override, Mode: b.Mode, NodePrefix: &b.NodePrefix}); err != nil {
+	if err = service.ValidateMRSPublication(ctx, tx, service.MRSPreviewRequest{UserID: id, UserOverride: b.Override, LayerIDs: b.LayerIDs, Mode: b.Mode, NodePrefix: &b.NodePrefix}); err != nil {
 		return nil, previewError(err)
+	}
+	if b.LayerIDs != nil {
+		if err = service.ReplaceUserMRSLayers(ctx, tx, "mrs", id, *b.LayerIDs); err != nil {
+			return nil, layerError(err)
+		}
 	}
 	b.Override.Normalize()
 	data, err := json.Marshal(b.Override)

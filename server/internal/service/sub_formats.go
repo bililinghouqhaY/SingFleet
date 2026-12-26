@@ -187,7 +187,7 @@ func endpointURI(user, e db.Record) (string, bool) {
 		if key := e["reality_public_key"].(string); key != "" {
 			query.Set("security", "reality")
 			query.Set("pbk", key)
-			query.Set("sid", e["reality_short_id"].(string))
+			query.Set("sid", effectiveRealityShortID(user, e))
 		} else if e["skip_cert_verify"] == int64(1) {
 			query.Set("allowInsecure", "1")
 		}
@@ -224,7 +224,7 @@ func singboxEndpoint(user, e db.Record, tag string) db.Record {
 		out["uuid"], out["flow"] = credential, e["vless_flow"]
 		tls["utls"] = db.Record{"enabled": true, "fingerprint": "chrome"}
 		if e["reality_public_key"] != "" {
-			tls["reality"] = db.Record{"enabled": true, "public_key": e["reality_public_key"], "short_id": e["reality_short_id"]}
+			tls["reality"] = db.Record{"enabled": true, "public_key": e["reality_public_key"], "short_id": effectiveRealityShortID(user, e)}
 			tls["insecure"] = false
 		}
 		return out
@@ -238,7 +238,12 @@ func singboxEndpoint(user, e db.Record, tag string) db.Record {
 	if e["protocol"] == "anytls" {
 		out["idle_session_check_interval"], out["idle_session_timeout"], out["min_idle_session"] = "30s", "30s", 0
 	} else {
-		out["up_mbps"], out["down_mbps"] = e["hy2_up_mbps"], e["hy2_down_mbps"]
+		if up, ok := e["hy2_up_mbps"].(int64); ok && up > 0 {
+			out["up_mbps"] = up
+		}
+		if down, ok := e["hy2_down_mbps"].(int64); ok && down > 0 {
+			out["down_mbps"] = down
+		}
 		if e["hy2_obfs"] != "" {
 			out["obfs"] = db.Record{"type": e["hy2_obfs"], "password": e["hy2_obfs_password"]}
 		}

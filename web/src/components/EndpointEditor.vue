@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, watchEffect } from 'vue'
 import type { Endpoint, EndpointFields, PhysicalNode } from '../types'
-import { buildEndpointPortChecklist, DEFAULT_VLESS_SNI, effectiveRelayListenPort, endpointBody, endpointDefaults, endpointSaveBody, hostPort, normalizedRelay, protocolLabel, recommendedAnyTLSPadding, relayTransport, tierFields, type PortChecklistEndpoint } from '../lib/endpoints'
+import { buildEndpointPortChecklist, DEFAULT_VLESS_SNI, effectiveRelayListenPort, endpointBandwidthError, endpointBody, endpointDefaults, endpointForm, endpointSaveBody, hostPort, normalizedRelay, protocolLabel, recommendedAnyTLSPadding, relayTransport, tierFields, type PortChecklistEndpoint } from '../lib/endpoints'
 import { api, generateHy2Cert, generateReality, items, useAction } from '../lib/api'
 import { KeyRound } from 'lucide-vue-next'
 import Modal from './Modal.vue'
@@ -12,10 +12,34 @@ const original =
   props.row
     ? endpointBody({ ...props.row, reality_private_key: '', tls_key_pem: '', hy2_obfs_password: '' })
     : { ...endpointDefaults(), physical_node_id: props.nodes[0]?.id || 0 }
-const form = ref<EndpointFields>({ ...original })
+const form = ref(endpointForm(original))
 const portPreview = computed(() => buildEndpointPortChecklist(form.value, props.nodes))
 const { run, busy } = useAction()
 const stored = '已安全存储（留空则保持不变）'
+function hasObfsPassword(row: Endpoint | null) {
+  return Boolean(row?.has_hy2_obfs_password ?? row?.hy2_obfs_password)
+}
+const hasStoredObfsPassword = hasObfsPassword(props.row)
+const obfsEnabled = computed(() => Boolean(form.value.hy2_obfs.trim()))
+const disablingObfs = computed(() => Boolean(original.hy2_obfs.trim()) && !obfsEnabled.value)
+const manuallyClearObfsPassword = ref(false)
+const clearObfsPassword = computed({
+  get: () => manuallyClearObfsPassword.value || (hasStoredObfsPassword && disablingObfs.value),
+  set: (value: boolean) => { manuallyClearObfsPassword.value = value },
+})
+const clearObfsMessage = '保存后将清除已存混淆密码'
+const obfsStatus = computed(() => {
+  if (clearObfsPassword.value)
+    return obfsEnabled.value ? clearObfsMessage : '保存后将关闭混淆并清除已存混淆密码'
+  if (disablingObfs.value) return '保存后将关闭混淆（无混淆密码）'
+  if (!obfsEnabled.value)
+    return hasStoredObfsPassword ? '当前未启用混淆，仍有已存混淆密码' : '当前未启用混淆（无混淆密码）'
+  if (form.value.hy2_obfs_password.trim()) return '保存后将设置混淆密码'
+  return hasStoredObfsPassword ? '已存混淆密码' : '暂无已存混淆密码'
+})
+watch([obfsEnabled, clearObfsPassword], ([enabled, clear]) => {
+  if (!enabled || clear) form.value.hy2_obfs_password = ''
+}, { flush: 'sync' })
 const targetInput = ref<HTMLInputElement | null>(null)
 const missingTarget = '启用自动转发时，请填写落地目标地址'
 watchEffect(() => {
@@ -66,13 +90,17 @@ function generate() {
   }
 }
 function save() {
-  run(async () => {
+  return run(async () => {
     const f = endpointSaveBody(form.value)
+    const bandwidthError = endpointBandwidthError(f)
+    if (bandwidthError) throw new Error(bandwidthError)
     if (!f.physical_node_id || f.relay_node_id === f.physical_node_id)
       throw new Error('请选择落地节点，并将中转节点设置为另一台服务器或直连')
     if (f.relay_managed && !f.relay_target_host) throw new Error(missingTarget)
-    const payload: Partial<EndpointFields> = { ...f }
+    const payload: Partial<EndpointFields> & { clear_hy2_obfs_password?: true } = { ...f }
     if (props.row) {
+      const clearPassword = clearObfsPassword.value
+      if (clearPassword) delete payload.hy2_obfs_password
       for (const key of ['reality_private_key', 'tls_key_pem', 'hy2_obfs_password'] as const) {
         if (!f[key].trim()) delete payload[key]
       }
@@ -80,14 +108,17 @@ function save() {
         if (f[key] === original[key]) delete payload[key]
       }
       const changed = Object.keys(payload) as (keyof EndpointFields)[]
-      if (!changed.length) {
+      if (!changed.length && !clearPassword) {
         emit('close')
         return
       }
       const row = (await items<Endpoint>('endpoints')).find(item => item.id === props.row?.id)
       if (!row) throw new Error('线路已变更，请重新加载')
       const live = endpointBody({ ...row, reality_private_key: '', tls_key_pem: '', hy2_obfs_password: '' })
-      if (changed.some(key => live[key] !== original[key])) throw new Error('线路配置已更新，请重新加载后再编辑')
+      if (changed.some(key => live[key] !== original[key]) ||
+        (clearPassword && hasObfsPassword(row) !== hasStoredObfsPassword))
+        throw new Error('线路配置已更新，请重新加载后再编辑')
+      if (clearPassword) payload.clear_hy2_obfs_password = true
     }
     const saved = await api<PortChecklistEndpoint>(
       props.row ? 'admin/endpoints/' + props.row.id : 'admin/endpoints',
@@ -243,26 +274,32 @@ function save() {
           </div>
         </template>
         <template v-if="form.protocol === 'hysteria2'">
-          <label>混淆类型<input v-model="form.hy2_obfs" placeholder="salamander" /></label
-          ><label
-            >混淆密码<input
+          <label>混淆类型<input v-model="form.hy2_obfs" placeholder="salamander" aria-describedby="hy2-obfs-status" /></label>
+          <label>混淆密码<input
               type="password"
               v-model="form.hy2_obfs_password"
-              :placeholder="row?.has_hy2_obfs_password || row?.hy2_obfs_password ? stored : ''"
-              autocomplete="new-password" /></label
-          ><label
-            >上行带宽（Mbps）<input
+              :disabled="!obfsEnabled || clearObfsPassword"
+              :placeholder="clearObfsPassword ? clearObfsMessage : obfsEnabled && hasStoredObfsPassword ? stored : ''"
+              aria-describedby="hy2-obfs-status"
+              autocomplete="new-password" /></label>
+          <label v-if="hasStoredObfsPassword" class="full check-row">
+            <input type="checkbox" v-model="clearObfsPassword" :disabled="disablingObfs" aria-describedby="hy2-obfs-status" />
+            清除已存混淆密码
+          </label>
+          <p id="hy2-obfs-status" class="fine full" role="status">{{ obfsStatus }}</p>
+          <label>上行带宽（Mbps）<input
               type="number"
               v-model.number="form.hy2_up_mbps"
               min="0"
-              required /></label
-          ><label
-            >下行带宽（Mbps）<input
+              step="1"
+              placeholder="留空不限（自动）" /></label>
+          <label>下行带宽（Mbps）<input
               type="number"
               v-model.number="form.hy2_down_mbps"
               min="0"
-              required /></label
-        ></template>
+              step="1"
+              placeholder="留空不限（自动）" /></label>
+        </template>
         <h3 class="full form-section">计费与权限</h3>
         <label
           >流量倍率<input

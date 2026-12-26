@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS security_events (
  category TEXT NOT NULL,
  severity TEXT NOT NULL DEFAULT 'warn' CHECK(severity IN ('info','warn','high','critical')),
  ip_hash TEXT NOT NULL DEFAULT '', ip_masked TEXT NOT NULL DEFAULT '', ip_prefix TEXT NOT NULL DEFAULT '',
+ ip_raw TEXT NOT NULL DEFAULT '',
  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
  node_id INTEGER REFERENCES nodes(id) ON DELETE SET NULL,
  path TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', action_taken TEXT NOT NULL DEFAULT '',
@@ -42,7 +43,7 @@ BEGIN
 END;
 CREATE TABLE IF NOT EXISTS ip_bans (
  id INTEGER PRIMARY KEY, ip_hash TEXT NOT NULL UNIQUE, ip_masked TEXT NOT NULL DEFAULT '',
- ip_prefix TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+ ip_prefix TEXT NOT NULL DEFAULT '', ip_raw TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
  source TEXT NOT NULL DEFAULT 'auto' CHECK(source IN ('auto','manual')),
  hit_count INTEGER NOT NULL DEFAULT 1 CHECK(hit_count>=1), expires_at INTEGER NOT NULL DEFAULT 0,
  created_at INTEGER NOT NULL DEFAULT (unixepoch())
@@ -58,6 +59,11 @@ func EnsureSecurityDefenseSchema(ctx context.Context, d *sql.DB) error {
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, SecurityDefenseSchemaSQL); err != nil {
 		return err
+	}
+	for _, table := range []string{"security_events", "ip_bans"} {
+		if _, err = tx.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN ip_raw TEXT NOT NULL DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO system_settings(key,value) VALUES
 	('_sub_audit_key',?),('token_bruteforce_window_minutes','10'),('token_bruteforce_threshold','25'),('auto_ban_minutes','30')`, db.Token()); err != nil {
@@ -195,6 +201,8 @@ type IPBanRecord struct {
 	ID        int64  `json:"id"`
 	IPMasked  string `json:"ip_masked"`
 	IPPrefix  string `json:"ip_prefix"`
+	IPRaw     string `json:"ip_raw,omitempty"`
+	HasFullIP bool   `json:"has_full_ip"`
 	Reason    string `json:"reason"`
 	Source    string `json:"source"`
 	HitCount  int64  `json:"hit_count"`
@@ -477,9 +485,11 @@ func (g *SecurityGuard) RecordEvent(ctx context.Context, ev SecurityEventInput, 
 	ip := parseAuditIP(ev.ClientIP)
 	client := "unknown"
 	defenseClient := "unknown"
+	rawIP := ""
 	if ip.IsValid() {
 		client = ip.String()
 		defenseClient = canonicalDefenseIP(ip)
+		rawIP = ip.String()
 	}
 	hash := HashClientIP(key, defenseClient)
 	sec := now.Unix()
@@ -509,14 +519,14 @@ func (g *SecurityGuard) RecordEvent(ctx context.Context, ev SecurityEventInput, 
 	defer tx.Rollback()
 	var id int64
 	if admitted {
-		id, err = g.insertEvent(ctx, tx, ev, hash, masked, prefix, sec)
+		id, err = g.insertEvent(ctx, tx, ev, hash, masked, prefix, rawIP, sec)
 		if err != nil {
 			return err
 		}
 	}
 	var expires int64
 	if len(strikes) > 0 && (id != 0 || len(strikes) >= g.policy.TokenBruteforceThreshold) {
-		expires, err = automaticBan(ctx, tx, ev.Category, hash, masked, prefix, id, sec, g.unbannedAt[hash], g.policy, strikes)
+		expires, err = automaticBan(ctx, tx, ev.Category, hash, masked, prefix, rawIP, id, sec, g.unbannedAt[hash], g.policy, strikes)
 		if err != nil {
 			return err
 		}
@@ -552,12 +562,12 @@ func securityCategoryLabelZH(category string) string {
 	}
 }
 
-func (g *SecurityGuard) insertEvent(ctx context.Context, tx *sql.Tx, ev SecurityEventInput, hash, masked, prefix string, sec int64) (int64, error) {
+func (g *SecurityGuard) insertEvent(ctx context.Context, tx *sql.Tx, ev SecurityEventInput, hash, masked, prefix, rawIP string, sec int64) (int64, error) {
 	// The table trigger also applies the rolling budgets to other producers and processes.
 	res, err := tx.ExecContext(ctx, `INSERT INTO security_events
-	(category,severity,ip_hash,ip_masked,ip_prefix,user_id,node_id,path,detail,created_at)
-	VALUES(?,?,?,?,?,NULLIF(?,0),NULLIF(?,0),?,?,?)`,
-		ev.Category, ev.Severity, hash, masked, prefix, ev.UserID, ev.NodeID, securityPath(ev.Path), securityDetails[ev.Category], sec)
+	(category,severity,ip_hash,ip_masked,ip_prefix,ip_raw,user_id,node_id,path,detail,created_at)
+	VALUES(?,?,?,?,?,?,NULLIF(?,0),NULLIF(?,0),?,?,?)`,
+		ev.Category, ev.Severity, hash, masked, prefix, rawIP, ev.UserID, ev.NodeID, securityPath(ev.Path), securityDetails[ev.Category], sec)
 	if err != nil {
 		return 0, err
 	}
@@ -585,7 +595,7 @@ func (g *SecurityGuard) insertEvent(ctx context.Context, tx *sql.Tx, ev Security
 	return res.LastInsertId()
 }
 
-func automaticBan(ctx context.Context, tx *sql.Tx, category, hash, masked, prefix string, eventID, sec, unbanCutoff int64, policy FullSecurityPolicy, strikes []int64) (int64, error) {
+func automaticBan(ctx context.Context, tx *sql.Tx, category, hash, masked, prefix, rawIP string, eventID, sec, unbanCutoff int64, policy FullSecurityPolicy, strikes []int64) (int64, error) {
 	var previousExpires, offenses int64
 	var source string
 	err := tx.QueryRowContext(ctx, "SELECT expires_at,hit_count,source FROM ip_bans WHERE ip_hash=?", hash).Scan(&previousExpires, &offenses, &source)
@@ -610,9 +620,11 @@ func automaticBan(ctx context.Context, tx *sql.Tx, category, hash, masked, prefi
 	}
 	minutes := min(int64(1440), int64(policy.AutoBanMinutes)<<min(offenses, 11))
 	expires := sec + minutes*60
-	_, err = tx.ExecContext(ctx, `INSERT INTO ip_bans(ip_hash,ip_masked,ip_prefix,reason,source,hit_count,expires_at,created_at)
-	VALUES(?,?,?,?,'auto',?,?,?) ON CONFLICT(ip_hash) DO UPDATE SET reason=excluded.reason,
-	source='auto',hit_count=excluded.hit_count,expires_at=excluded.expires_at,created_at=excluded.created_at`, hash, masked, prefix, category, offenses+1, expires, sec)
+	_, err = tx.ExecContext(ctx, `INSERT INTO ip_bans(ip_hash,ip_masked,ip_prefix,ip_raw,reason,source,hit_count,expires_at,created_at)
+	VALUES(?,?,?,?,?,'auto',?,?,?) ON CONFLICT(ip_hash) DO UPDATE SET
+	ip_raw=CASE WHEN excluded.ip_raw<>'' THEN excluded.ip_raw ELSE ip_bans.ip_raw END,
+	reason=excluded.reason,
+	source='auto',hit_count=excluded.hit_count,expires_at=excluded.expires_at,created_at=excluded.created_at`, hash, masked, prefix, rawIP, category, offenses+1, expires, sec)
 	if err != nil {
 		return 0, err
 	}
@@ -623,14 +635,18 @@ func automaticBan(ctx context.Context, tx *sql.Tx, category, hash, masked, prefi
 	return expires, err
 }
 
-const banColumns = "id,ip_masked,ip_prefix,reason,source,hit_count,expires_at,created_at,substr(ip_hash,1,12)"
+const banColumns = "id,ip_masked,ip_prefix,ip_raw,reason,source,hit_count,expires_at,created_at,substr(ip_hash,1,12)"
 
-func scanSecurityBan(row interface{ Scan(...any) error }) (IPBanRecord, error) {
+func scanSecurityBan(row interface{ Scan(...any) error }, revealIP bool) (IPBanRecord, error) {
 	var b IPBanRecord
-	var prefix string
-	err := row.Scan(&b.ID, &b.IPMasked, &b.IPPrefix, &b.Reason, &b.Source, &b.HitCount, &b.ExpiresAt, &b.CreatedAt, &prefix)
+	var rawIP, prefix string
+	err := row.Scan(&b.ID, &b.IPMasked, &b.IPPrefix, &rawIP, &b.Reason, &b.Source, &b.HitCount, &b.ExpiresAt, &b.CreatedAt, &prefix)
 	if err == nil {
 		b.Version = fmt.Sprintf("%d:%s", b.CreatedAt, prefix)
+		b.HasFullIP = rawIP != ""
+		if revealIP {
+			b.IPRaw = rawIP
+		}
 	}
 	return b, err
 }
@@ -666,6 +682,7 @@ func (g *SecurityGuard) ManualBan(ctx context.Context, rawIPOrPrefix, reason str
 	}
 	hash := HashClientIP(key, ip.String())
 	masked, prefix := MaskAndPrefixIP(ip.String())
+	rawStored := ip.String()
 	if network.IsValid() && network.Bits() < ip.BitLen() {
 		hash = cidrHash(key, network)
 		visible, _ := netip.ParsePrefix(prefix)
@@ -673,6 +690,7 @@ func (g *SecurityGuard) ManualBan(ctx context.Context, rawIPOrPrefix, reason str
 			prefix = network.String()
 		}
 		masked = masked + "/" + strconv.Itoa(network.Bits())
+		rawStored = network.String()
 	}
 	expires := int64(0)
 	if durationMinutes > 0 {
@@ -681,9 +699,11 @@ func (g *SecurityGuard) ManualBan(ctx context.Context, rawIPOrPrefix, reason str
 	reason = securityText(reason, 200)
 	g.writeMu.Lock()
 	defer g.writeMu.Unlock()
-	b, err := scanSecurityBan(g.db.QueryRowContext(ctx, `INSERT INTO ip_bans(ip_hash,ip_masked,ip_prefix,reason,source,expires_at,created_at)
-	VALUES(?,?,?,?,'manual',?,?) ON CONFLICT(ip_hash) DO UPDATE SET reason=excluded.reason,source='manual',
-	hit_count=1,expires_at=excluded.expires_at,created_at=excluded.created_at RETURNING `+banColumns, hash, masked, prefix, reason, expires, now.Unix()))
+	b, err := scanSecurityBan(g.db.QueryRowContext(ctx, `INSERT INTO ip_bans(ip_hash,ip_masked,ip_prefix,ip_raw,reason,source,expires_at,created_at)
+	VALUES(?,?,?,?,?,'manual',?,?) ON CONFLICT(ip_hash) DO UPDATE SET
+	ip_raw=CASE WHEN excluded.ip_raw<>'' THEN excluded.ip_raw ELSE ip_bans.ip_raw END,
+	reason=excluded.reason,source='manual',
+	hit_count=1,expires_at=excluded.expires_at,created_at=excluded.created_at RETURNING `+banColumns, hash, masked, prefix, rawStored, reason, expires, now.Unix()), false)
 	if err == nil {
 		g.publishBan(hash, expires)
 	}
@@ -704,7 +724,7 @@ func (g *SecurityGuard) UnbanVersion(ctx context.Context, id int64, expected *st
 		return err
 	}
 	defer tx.Rollback()
-	rec, err := scanSecurityBan(tx.QueryRowContext(ctx, "SELECT "+banColumns+" FROM ip_bans WHERE id=?", id))
+	rec, err := scanSecurityBan(tx.QueryRowContext(ctx, "SELECT "+banColumns+" FROM ip_bans WHERE id=?", id), false)
 	if err != nil {
 		return err
 	}
@@ -752,6 +772,8 @@ type SecurityEventRecord struct {
 	Severity    string `json:"severity"`
 	IPMasked    string `json:"ip_masked"`
 	IPPrefix    string `json:"ip_prefix"`
+	IPRaw       string `json:"ip_raw,omitempty"`
+	HasFullIP   bool   `json:"has_full_ip"`
 	UserID      *int64 `json:"user_id"`
 	Username    string `json:"username"`
 	NodeID      *int64 `json:"node_id"`
@@ -789,7 +811,7 @@ type securityReader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func listSecurityBans(ctx context.Context, d securityReader, sec int64) ([]IPBanRecord, error) {
+func listSecurityBans(ctx context.Context, d securityReader, sec int64, revealIP bool) ([]IPBanRecord, error) {
 	rows, err := d.QueryContext(ctx, "SELECT "+banColumns+" FROM ip_bans WHERE expires_at=0 OR expires_at>? ORDER BY created_at DESC,id DESC", sec)
 	if err != nil {
 		return nil, err
@@ -797,7 +819,7 @@ func listSecurityBans(ctx context.Context, d securityReader, sec int64) ([]IPBan
 	defer rows.Close()
 	out := []IPBanRecord{}
 	for rows.Next() {
-		b, err := scanSecurityBan(rows)
+		b, err := scanSecurityBan(rows, revealIP)
 		if err != nil {
 			return nil, err
 		}
@@ -807,10 +829,18 @@ func listSecurityBans(ctx context.Context, d securityReader, sec int64) ([]IPBan
 }
 
 func ListSecurityBans(ctx context.Context, d *sql.DB) ([]IPBanRecord, error) {
-	return listSecurityBans(ctx, d, time.Now().Unix())
+	return ListSecurityBansWithReveal(ctx, d, false)
+}
+
+func ListSecurityBansWithReveal(ctx context.Context, d *sql.DB, revealIP bool) ([]IPBanRecord, error) {
+	return listSecurityBans(ctx, d, time.Now().Unix(), revealIP)
 }
 
 func QuerySecurityOverview(ctx context.Context, d *sql.DB, hours int, category, severity string) (SecurityOverview, error) {
+	return QuerySecurityOverviewWithReveal(ctx, d, hours, category, severity, false)
+}
+
+func QuerySecurityOverviewWithReveal(ctx context.Context, d *sql.DB, hours int, category, severity string, revealIP bool) (SecurityOverview, error) {
 	out := SecurityOverview{Hours: hours, ByCategory: []SecurityCategoryCount{}, Events: []SecurityEventRecord{}}
 	if hours < 1 || hours > 720 || category != "" && !validSecurityCategory(category) || severity != "" && !validSeverity(severity) {
 		return out, ErrSecurityInput
@@ -859,7 +889,7 @@ func QuerySecurityOverview(ctx context.Context, d *sql.DB, hours int, category, 
 	if err = rows.Err(); err != nil {
 		return out, err
 	}
-	rows, err = tx.QueryContext(ctx, `SELECT e.id,e.category,e.severity,e.ip_masked,e.ip_prefix,e.user_id,COALESCE(u.username,''),
+	rows, err = tx.QueryContext(ctx, `SELECT e.id,e.category,e.severity,e.ip_masked,e.ip_prefix,e.ip_raw,e.user_id,COALESCE(u.username,''),
 	e.node_id,COALESCE(n.code,''),e.path,e.detail,e.action_taken,e.created_at FROM security_events e
 	LEFT JOIN users u ON u.id=e.user_id LEFT JOIN nodes n ON n.id=e.node_id`+where+" ORDER BY e.created_at DESC,e.id DESC LIMIT 200", args...)
 	if err != nil {
@@ -868,9 +898,14 @@ func QuerySecurityOverview(ctx context.Context, d *sql.DB, hours int, category, 
 	defer rows.Close()
 	for rows.Next() {
 		var e SecurityEventRecord
-		if err = rows.Scan(&e.ID, &e.Category, &e.Severity, &e.IPMasked, &e.IPPrefix, &e.UserID, &e.Username, &e.NodeID, &e.NodeCode,
+		var rawIP string
+		if err = rows.Scan(&e.ID, &e.Category, &e.Severity, &e.IPMasked, &e.IPPrefix, &rawIP, &e.UserID, &e.Username, &e.NodeID, &e.NodeCode,
 			&e.Path, &e.Detail, &e.ActionTaken, &e.CreatedAt); err != nil {
 			return out, err
+		}
+		e.HasFullIP = rawIP != ""
+		if revealIP {
+			e.IPRaw = rawIP
 		}
 		e.Username = securityText(e.Username, 200)
 		e.NodeCode = securityText(e.NodeCode, 200)
@@ -879,7 +914,7 @@ func QuerySecurityOverview(ctx context.Context, d *sql.DB, hours int, category, 
 	if err = rows.Err(); err != nil {
 		return out, err
 	}
-	out.Bans, err = listSecurityBans(ctx, tx, now.Unix())
+	out.Bans, err = listSecurityBans(ctx, tx, now.Unix(), revealIP)
 	if err != nil {
 		return out, err
 	}

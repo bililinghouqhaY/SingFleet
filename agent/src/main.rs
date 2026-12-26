@@ -8,6 +8,7 @@ mod probe;
 mod singbox;
 mod storage;
 mod store;
+mod watchdog;
 
 use activity::ActivityTracker;
 use agent_ota::AgentUpdater;
@@ -17,8 +18,9 @@ use config::Config;
 use ota::Core;
 use probe::ProbeScheduler;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use storage::Store;
+use watchdog::{CoreHealth, CoreWatchdog, WatchdogAction};
 
 enum CycleOutcome {
     Continue,
@@ -37,6 +39,7 @@ async fn cycle(config: &Config, panel: &Panel, store: &mut Store, core: &mut Cor
     let mut agent_updater = AgentUpdater::new();
     let mut probes = ProbeScheduler::new(false, 21600, 6);
     let mut activity = ActivityTracker::load(store);
+    let mut watchdog = CoreWatchdog::new();
     let mut probe_requested_at = 0;
     let mut policy_synced = true;
     let _ = cycle_with(
@@ -47,11 +50,73 @@ async fn cycle(config: &Config, panel: &Panel, store: &mut Store, core: &mut Cor
         &mut agent_updater,
         &mut probes,
         &mut activity,
+        &mut watchdog,
         &mut probe_requested_at,
         &mut policy_synced,
     )
     .await?;
     Ok(())
+}
+
+async fn maybe_recover_core(
+    config: &Config,
+    store: &Store,
+    activity: &mut ActivityTracker,
+    watchdog: &mut CoreWatchdog,
+    poll_error: &mut String,
+    now: Instant,
+) {
+    if poll_error.is_empty() {
+        let _ = watchdog.evaluate(now, CoreHealth::Healthy);
+        return;
+    }
+    let has_managed_config = store
+        .text("current_hash")
+        .ok()
+        .is_some_and(|h| !h.trim().is_empty())
+        && config.singbox_config_path.is_file();
+    if !has_managed_config {
+        return;
+    }
+    let health = if singbox::core_pids(config, true).is_ok_and(|pids| pids.is_empty()) {
+        CoreHealth::Dead
+    } else {
+        CoreHealth::Wedged
+    };
+    let WatchdogAction::Recover { reason } = watchdog.evaluate(now, health) else {
+        return;
+    };
+    eprintln!("singplane-agent: {reason}; attempting sing-box self-recovery");
+    match singbox::recover_core(config).await {
+        Ok(()) => {
+            watchdog.record_success(now);
+            activity.set_path(singbox::installed_log_path(config));
+            poll_error.clear();
+            eprintln!("singplane-agent: auto-healed sing-box ({reason})");
+        }
+        Err(err) => {
+            watchdog.record_failure(now);
+            let msg = format!("auto-heal sing-box ({reason}): {err:#}");
+            eprintln!("singplane-agent: {msg}");
+            if !poll_error.is_empty() {
+                poll_error.push('\n');
+            }
+            poll_error.push_str(&msg);
+        }
+    }
+}
+
+fn reported_config_hash(config: &Config, store: &Store, base_digest: &str) -> Result<String> {
+    let applied_base = store.text("current_base_sha256")?;
+    let applied_agent_version = store.applied_agent_version()?;
+    if base_digest == applied_base
+        && applied_agent_version == env!("CARGO_PKG_VERSION")
+        && singbox::installed_matches(config, &store.text("current_config_sha256")?)
+    {
+        store.text("current_hash")
+    } else {
+        Ok(String::new())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -63,6 +128,7 @@ async fn cycle_with(
     agent_updater: &mut AgentUpdater,
     probes: &mut ProbeScheduler,
     activity: &mut ActivityTracker,
+    watchdog: &mut CoreWatchdog,
     probe_requested_at: &mut i64,
     policy_synced: &mut bool,
 ) -> Result<CycleOutcome> {
@@ -80,6 +146,17 @@ async fn cycle_with(
     let config_recovery = activation::Artifact::Config.recover(config, store).await;
     let core_recovery = activation::Artifact::Binary.recover(config, store).await;
     activity.set_path(singbox::installed_log_path(config));
+    if config_recovery.is_ok() && core_recovery.is_ok() {
+        maybe_recover_core(
+            config,
+            store,
+            activity,
+            watchdog,
+            &mut poll_error,
+            Instant::now(),
+        )
+        .await;
+    }
     let recovery_errors = [&config_recovery, &core_recovery]
         .into_iter()
         .filter_map(|r| {
@@ -96,18 +173,11 @@ async fn cycle_with(
             .err()
             .map(|e| format!("{e:#}"))
             .unwrap_or_default();
-        let applied_base = store.text("current_base_sha256")?;
         let base_digest = base
             .as_ref()
             .map(|(_, sha)| sha.as_str())
             .unwrap_or(singbox::UNAVAILABLE_BASE);
-        let hash = if base_digest == applied_base
-            && singbox::installed_matches(config, &store.text("current_config_sha256")?)
-        {
-            store.text("current_hash")?
-        } else {
-            String::new()
-        };
+        let hash = reported_config_hash(config, store, base_digest)?;
         let last_error = store.text("last_error")?;
         let activity_warning = store.text("activity_warning")?;
         let errors = [
@@ -239,6 +309,7 @@ async fn cycle_with(
                 }
             }
             activity.checkpoint(store);
+            watchdog.reset();
             applied += 1;
             poll_error.clear();
             if traffic_deferred {
@@ -292,6 +363,7 @@ async fn main() -> Result<()> {
         config.probe_timeout_secs,
     );
     let mut activity = ActivityTracker::load(&store);
+    let mut watchdog = CoreWatchdog::new();
     if let Ok(v) = store.text("probe_last_run_at") {
         if let Ok(ts) = v.trim().parse::<i64>() {
             probes.last_run_at = ts;
@@ -318,6 +390,7 @@ async fn main() -> Result<()> {
             &mut agent_updater,
             &mut probes,
             &mut activity,
+            &mut watchdog,
             &mut probe_requested_at,
             &mut policy_synced,
         )
@@ -367,7 +440,8 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::version_requested;
+    use super::*;
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn version_flags_must_stand_alone() {
@@ -383,5 +457,157 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn older_or_empty_applied_agent_version_forces_empty_reported_hash() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let config_path = dir.path().join("config.json");
+        let bytes = br#"{"inbounds":[]}"#;
+        std::fs::write(&config_path, bytes)?;
+        let config_sha = format!("{:x}", base16ct::HexDisplay(&Sha256::digest(bytes)));
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "panel_url": "http://localhost",
+            "node_token": "test",
+            "singbox_config_path": config_path,
+            "state_dir": dir.path(),
+        }))?;
+
+        store.set_text("current_hash", "stable-hash")?;
+        store.set_text("current_base_sha256", "")?;
+        store.set_text("current_config_sha256", &config_sha)?;
+
+        // Legacy state directory without applied_agent_version forces a full re-sync.
+        assert_eq!(store.applied_agent_version()?, "");
+        assert_eq!(reported_config_hash(&config, &store, "")?, "");
+
+        // An older recorded agent binary version also forces a full re-sync.
+        store.set_applied_agent_version("1.2.0")?;
+        assert_eq!(reported_config_hash(&config, &store, "")?, "");
+
+        // Once the current agent version is recorded, the applied hash is reported again.
+        store.set_applied_agent_version(env!("CARGO_PKG_VERSION"))?;
+        assert_eq!(reported_config_hash(&config, &store, "")?, "stable-hash");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn upgrade_from_legacy_version_forces_resync_and_apply_persists_current_version(
+    ) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let config_path = dir.path().join("config.json");
+        let bytes = br#"{"inbounds":[]}"#;
+        std::fs::write(&config_path, bytes)?;
+        let config_sha = format!("{:x}", base16ct::HexDisplay(&Sha256::digest(bytes)));
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "panel_url": "http://localhost",
+            "node_token": "test",
+            "singbox_bin": "/bin/true",
+            "singbox_config_path": config_path,
+            "state_dir": dir.path(),
+            "singbox_stats_addr": crate::ota::tests::mock_stats().await?,
+            "reload_command": ["/bin/true"],
+        }))?;
+
+        store.set_text("current_hash", "pre-upgrade-hash")?;
+        store.set_text("current_base_sha256", "")?;
+        store.set_text("current_config_sha256", &config_sha)?;
+
+        // Missing applied_agent_version (e.g. upgraded from v1.2.0) forces empty hash.
+        assert_eq!(reported_config_hash(&config, &store, "")?, "");
+
+        // Applying desired state persists env!("CARGO_PKG_VERSION") and restores normal hash reporting.
+        let desired: singbox::Desired = serde_json::from_value(serde_json::json!({
+            "core_type": "singbox",
+            "log_level": "warn",
+            "inbounds": [],
+        }))?;
+        singbox::apply(&config, &mut store, &desired, "post-upgrade-hash").await?;
+        assert_eq!(store.applied_agent_version()?, env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            reported_config_hash(&config, &store, "")?,
+            "post-upgrade-hash"
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn watchdog_recovers_dead_core_and_skips_corrupted_or_unmanaged_config() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let config_path = dir.path().join("config.json");
+        std::fs::write(&config_path, br#"{"inbounds":[]}"#)?;
+
+        let marker = dir.path().join("reloaded");
+        let fake_sb = dir.path().join("fake-sb");
+        std::fs::write(
+            &fake_sb,
+            "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"check\" ] && exit 0; done\nexit 0\n",
+        )?;
+        std::fs::set_permissions(&fake_sb, std::fs::Permissions::from_mode(0o755))?;
+
+        let reload_script = format!("echo ok >> {}", marker.display());
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "panel_url": "http://localhost",
+            "node_token": "test",
+            "singbox_bin": fake_sb,
+            "singbox_config_path": config_path,
+            "state_dir": dir.path(),
+            "singbox_stats_addr": crate::ota::tests::mock_stats().await?,
+            "reload_command": reload_script,
+        }))?;
+
+        let mut activity = ActivityTracker::load(&store);
+        let mut watchdog = CoreWatchdog::new();
+        let t0 = Instant::now();
+
+        // Unmanaged node (empty current_hash) must not trigger recovery.
+        let mut poll_error = "query sing-box stats: refused".to_owned();
+        maybe_recover_core(&config, &store, &mut activity, &mut watchdog, &mut poll_error, t0).await;
+        assert!(!marker.exists());
+        assert!(!poll_error.is_empty());
+
+        // Managed node with dead sing-box recovers immediately and clears poll_error.
+        store.set_text("current_hash", "active-hash")?;
+        maybe_recover_core(&config, &store, &mut activity, &mut watchdog, &mut poll_error, t0).await;
+        assert!(marker.exists());
+        assert!(poll_error.is_empty());
+
+        // Immediate second crash within 30s respects backoff (no second reload yet).
+        let mut poll_error2 = "query sing-box stats: refused".to_owned();
+        maybe_recover_core(
+            &config,
+            &store,
+            &mut activity,
+            &mut watchdog,
+            &mut poll_error2,
+            t0 + Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(std::fs::read_to_string(&marker)?.lines().count(), 1);
+        assert!(!poll_error2.is_empty());
+
+        // Corrupted config fails `sing-box check` and refuses to run reload_command.
+        std::fs::write(&fake_sb, "#!/bin/sh\necho bad config >&2\nexit 1\n")?;
+        std::fs::set_permissions(&fake_sb, std::fs::Permissions::from_mode(0o755))?;
+        let mut poll_error3 = "query sing-box stats: refused".to_owned();
+        maybe_recover_core(
+            &config,
+            &store,
+            &mut activity,
+            &mut watchdog,
+            &mut poll_error3,
+            t0 + Duration::from_secs(31),
+        )
+        .await;
+        assert_eq!(std::fs::read_to_string(&marker)?.lines().count(), 1);
+        assert!(poll_error3.contains("validate installed sing-box config"));
+        Ok(())
     }
 }

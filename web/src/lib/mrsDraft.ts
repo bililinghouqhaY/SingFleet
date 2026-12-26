@@ -1,6 +1,6 @@
-import type { MRSUserDetailResponse, UserMRSOverride } from '../types'
+import type { MRSConfig, MRSLayerDetail, MRSUserDetailResponse, UserMRSOverride } from '../types'
 import { api, ApiError } from './api'
-import { normalizeOverride } from './mrs'
+import { mergeByName, normalizeOverride, reorderByName } from './mrs'
 
 // Keep subscription links and other response-only fields out of editable drafts.
 export async function fetchMrsDraft(id: number, expectedUid: string, variant: 'mrs' | 'sub' = 'mrs'): Promise<MRSUserDetailResponse> {
@@ -8,8 +8,88 @@ export async function fetchMrsDraft(id: number, expectedUid: string, variant: 'm
   const base = variant === 'sub' ? 'admin/sub-config' : 'admin/mrs'
   const detail = await api<MRSUserDetailResponse>(base + '/users/' + id + '?expected_uid=' + encodeURIComponent(expectedUid))
   if (detail.uid !== expectedUid || detail.user_id !== id) throw new ApiError(409, '用户已变更，请刷新列表')
-  const { user_id, uid, username, enabled, mode, node_prefix, override, updated_at } = detail
-  return { user_id, uid, username, enabled, mode, node_prefix, override: normalizeOverride(override), updated_at }
+  const { user_id, uid, username, enabled, mode, node_prefix, override, updated_at, layer_ids } = detail
+  return {
+    user_id,
+    uid,
+    username,
+    enabled,
+    mode,
+    node_prefix,
+    ...(layer_ids !== undefined ? { layer_ids: [...layer_ids] } : {}),
+    override: normalizeOverride(override),
+    updated_at,
+  }
+}
+
+export async function fetchLayerDraft(id: number, variant: 'mrs' | 'sub' = 'mrs'): Promise<MRSLayerDetail> {
+  const base = variant === 'sub' ? 'admin/sub-config' : 'admin/mrs'
+  const detail = await api<MRSLayerDetail>(base + '/layers/' + id)
+  return {
+    ...detail,
+    user_ids: [...(detail.user_ids ?? [])],
+    override: normalizeOverride({ ...detail.override, custom_config: null }),
+  }
+}
+
+export function createEmptyLayerDraft(
+  variant: 'mrs' | 'sub' = 'mrs',
+  name = '',
+  override?: Partial<UserMRSOverride>,
+  userIds: number[] = [],
+): MRSLayerDetail {
+  return {
+    id: 0,
+    scope: variant,
+    name,
+    description: '',
+    enabled: true,
+    sort_order: 100,
+    override: normalizeOverride({ ...(override ?? {}), custom_config: null } as UserMRSOverride),
+    user_ids: [...new Set(userIds)],
+    created_at: 0,
+    updated_at: 0,
+  }
+}
+
+// Mirror backend applyMRSOverride so a user inheriting overlay layers sees their combined baseline.
+export function foldLayersOntoConfig(base: MRSConfig, layers: MRSLayerDetail[]): MRSConfig {
+  if (!layers.length) return base
+  let c: MRSConfig = JSON.parse(JSON.stringify(base))
+  for (const layer of layers) {
+    if (!layer.enabled) continue
+    const o = layer.override
+    c.proxy_providers = mergeByName(c.proxy_providers ?? [], o.proxy_providers ?? [], p => p.name)
+      .map(p => (o.disabled_providers ?? []).includes(p.name) ? { ...p, enabled: false } : p)
+    c.custom_proxies = reorderByName(
+      mergeByName(c.custom_proxies ?? [], o.custom_proxies ?? [], p => p.name),
+      o.custom_proxy_order,
+      p => p.name,
+    ).map(p => (o.disabled_custom_proxies ?? []).includes(p.name) ? { ...p, enabled: false } : p)
+    c.proxy_groups = reorderByName(
+      mergeByName(c.proxy_groups ?? [], o.extra_groups ?? [], g => g.name),
+      o.group_order,
+      g => g.name,
+    ).map(g => (o.disabled_groups ?? []).includes(g.name) ? { ...g, enabled: false } : g)
+    c.rule_providers = mergeByName(c.rule_providers ?? [], o.extra_rule_providers ?? [], p => p.name)
+      .map(p => (o.disabled_rule_providers ?? []).includes(p.name) ? { ...p, enabled: false } : p)
+    c.dns.hosts = mergeByName(c.dns.hosts ?? [], o.extra_hosts ?? [], h => h.domain)
+    c.dns.nameserver_policy = mergeByName(c.dns.nameserver_policy ?? [], o.extra_nameserver_policy ?? [], p => p.key)
+    c.dns.fake_ip_filter = mergeByName(o.extra_fake_ip_filter ?? [], c.dns.fake_ip_filter ?? [], s => s)
+    const seen = new Set(o.disabled_rules ?? [])
+    const merged = []
+    const fallback = []
+    for (const rules of [o.extra_rules ?? [], c.rules ?? []]) {
+      for (const r of rules) {
+        if (seen.has(r.rule)) continue
+        seen.add(r.rule)
+        if (r.rule.startsWith('MATCH,')) fallback.push(r)
+        else merged.push(r)
+      }
+    }
+    c.rules = [...merged, ...fallback]
+  }
+  return c
 }
 
 export const copySections = [

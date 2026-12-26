@@ -40,7 +40,7 @@ func TestMRSAdminAndHostRoutes(t *testing.T) {
 	mrsToken := user["mrs_token"].(string)
 	c.call("POST", "/api/v1/admin/users", `{"username":"Bob"}`, 200)
 	detail := get("/users/1")
-	if len(detail) != 10 || detail["mode"] != "inherit" || detail["enabled"] != true || detail["sub_url"] != "https://sub.example/sub/"+token || detail["mrs_url"] != "https://sub.example/mrs/"+mrsToken || detail["override"].(map[string]any)["extra_rules"] == nil {
+	if len(detail) != 11 || detail["mode"] != "inherit" || detail["enabled"] != true || detail["layer_ids"] == nil || detail["sub_url"] != "https://sub.example/sub/"+token || detail["mrs_url"] != "https://sub.example/mrs/"+mrsToken || detail["override"].(map[string]any)["extra_rules"] == nil {
 		t.Fatal(detail)
 	}
 	c.call("GET", base+"/users/99", "", 404)
@@ -48,7 +48,7 @@ func TestMRSAdminAndHostRoutes(t *testing.T) {
 	c.call("PUT", base+"/users/1", body, 200)
 	items := get("/users")["items"].([]any)
 	summary := items[0].(map[string]any)
-	if summary["mrs_url"] != nil || len(items) != 2 || len(summary) != 13 || summary["extra_groups_count"] != 0.0 || summary["extra_rules_count"] != 1.0 || summary["node_prefix"] != "mine" {
+	if summary["mrs_url"] != nil || len(items) != 2 || len(summary) != 14 || summary["layer_ids"] == nil || summary["extra_groups_count"] != 0.0 || summary["extra_rules_count"] != 1.0 || summary["node_prefix"] != "mine" {
 		t.Fatal(items)
 	}
 	imported := jsonObject(t, c.call("POST", base+"/import-yaml", `{"yaml":"proxy-groups: []\nrules: [\"MATCH,DIRECT\"]"}`, 200))

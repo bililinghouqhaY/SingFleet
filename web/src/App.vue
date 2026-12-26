@@ -23,8 +23,10 @@ import {
   ShieldAlert,
   ShieldCheck,
   UserRound,
+  Palette,
 } from 'lucide-vue-next'
 import Brand from './components/Brand.vue'
+import AppearanceDrawer from './components/AppearanceDrawer.vue'
 import PasskeyLogin from './views/PasskeyLogin.vue'
 import DashboardView from './views/DashboardView.vue'
 import StatusView from './views/StatusView.vue'
@@ -41,9 +43,9 @@ import MemberLogin from './views/MemberLogin.vue'
 import MemberPortal from './views/MemberPortal.vue'
 import LoadState from './components/LoadState.vue'
 import { api, errorText, notice, notify } from './lib/api'
+import { appearance, applyAppearance, loadAppearance } from './lib/appearance'
 import type { AuthStatus, MemberStatus } from './types'
 const adminMode = /^\/admin(?:\/|$)/.test(window.location.pathname)
-document.title = adminMode ? 'SingPlane · 管理控制台' : 'SingPlane · 成员入口'
 const member = ref<MemberStatus>()
 const links = [
   { id: 'dashboard', label: '仪表盘', icon: LayoutDashboard, view: DashboardView },
@@ -64,6 +66,7 @@ const session = ref<AuthStatus>(),
   checking = ref(true),
   statusError = ref(''),
   drawer = ref(false),
+  appearanceOpen = ref(false),
   signingOut = ref(false)
 const media = matchMedia('(prefers-color-scheme: dark)')
 const theme = ref(localStorage.getItem('singplane-theme') || 'system')
@@ -78,6 +81,7 @@ const selectedTheme = computed(
 function applyTheme() {
   document.documentElement.dataset.theme =
     theme.value === 'system' ? (media.matches ? 'dark' : 'light') : theme.value
+  applyAppearance()
 }
 function cycleTheme() {
   theme.value = themeOptions[(themeOptions.indexOf(selectedTheme.value) + 1) % 3].id
@@ -161,6 +165,7 @@ function endSession() {
   }
   session.value = { initialized: true, authenticated: false, admin: null }
   drawer.value = false
+  appearanceOpen.value = false
   location.hash = ''
 }
 function keydown(e: KeyboardEvent) {
@@ -177,6 +182,7 @@ function restored(event: PageTransitionEvent) {
   if (event.persisted) revalidateAdmin()
 }
 onMounted(() => {
+  void loadAppearance()
   check()
   window.addEventListener('hashchange', changeHash)
   media.addEventListener('change', applyTheme)
@@ -207,7 +213,7 @@ onBeforeUnmount(() => {
           <X :size="18" />
         </button>
       </div>
-      <div class="sidebar-sub">网络控制台</div>
+      <div class="sidebar-sub">{{ appearance.ui_site_subtitle || '网络控制台' }}</div>
       <nav aria-label="主导航">
         <a
           v-for="item in links"
@@ -244,16 +250,26 @@ onBeforeUnmount(() => {
             current.label
           }}</b>
         </div>
-        <button
-          class="theme-button"
-          :title="'当前主题：' + selectedTheme.label + '，点击切换'"
-          @click="cycleTheme"
-        >
-          <component :is="selectedTheme.icon" :size="16" /><span>{{ selectedTheme.label }}</span>
-        </button>
+        <div class="workspace-controls">
+          <button
+            class="theme-button appearance-trigger"
+            title="自定义站点图标、名称与主题色彩"
+            @click="appearanceOpen = true"
+          >
+            <Palette :size="16" /><span>外观</span>
+          </button>
+          <button
+            class="theme-button"
+            :title="'当前主题：' + selectedTheme.label + '，点击切换'"
+            @click="cycleTheme"
+          >
+            <component :is="selectedTheme.icon" :size="16" /><span>{{ selectedTheme.label }}</span>
+          </button>
+        </div>
       </div>
       <component :is="current.view" :key="current.id + '-' + session.admin?.id" />
     </main>
+    <AppearanceDrawer v-if="appearanceOpen" @close="appearanceOpen = false" />
   </div>
   <div
     v-else
@@ -305,7 +321,7 @@ onBeforeUnmount(() => {
     />
     <MemberPortal v-else :uid="member.user?.uid ?? ''" />
     <footer v-if="adminMode" class="auth-footer">
-      <ShieldCheck :size="15" /> SingPlane 管理员入口 · <a href="/">成员入口</a>
+      <ShieldCheck :size="15" /> {{ appearance.ui_site_name || 'SingPlane' }} 管理员入口 · <a href="/">成员入口</a>
     </footer>
   </div>
   <Teleport to="body"

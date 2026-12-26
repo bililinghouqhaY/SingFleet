@@ -99,6 +99,8 @@ struct Inbound {
     reality_private_key: String,
     #[serde(default)]
     reality_short_id: String,
+    #[serde(default, deserialize_with = "list")]
+    reality_short_ids: Vec<String>,
     #[serde(default)]
     reality_handshake_server: String,
     #[serde(default = "https_port")]
@@ -128,6 +130,13 @@ struct User {
 
 fn valid_component(name: &str) -> bool {
     !name.is_empty() && !name.contains(['#', '>']) && !name.chars().any(char::is_control)
+}
+
+fn valid_reality_short_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 16
+        && s.len() % 2 == 0
+        && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn valid_relay_target(host: &str) -> bool {
@@ -442,8 +451,29 @@ fn render(desired: &Desired, mut base: Value, access_log_path: Option<&Path>) ->
             tls["server_name"] = json!(input.tls_sni);
         }
         if vless && !input.reality_private_key.is_empty() {
+            let short_ids = if !input.reality_short_ids.is_empty() {
+                let mut seen = HashSet::new();
+                let mut ids = Vec::with_capacity(input.reality_short_ids.len());
+                for raw in &input.reality_short_ids {
+                    if !valid_reality_short_id(raw) {
+                        bail!("invalid reality_short_id {:?} on {}", raw, input.tag);
+                    }
+                    let normalized = raw.to_ascii_lowercase();
+                    if seen.insert(normalized.clone()) {
+                        ids.push(normalized);
+                    }
+                }
+                ensure!(
+                    !ids.is_empty(),
+                    "missing reality short_id on {}",
+                    input.tag
+                );
+                ids
+            } else {
+                vec![input.reality_short_id.clone()]
+            };
             tls["reality"] = json!({
-                "enabled":true, "private_key":input.reality_private_key, "short_id":[input.reality_short_id],
+                "enabled":true, "private_key":input.reality_private_key, "short_id":short_ids,
                 "handshake":{"server":input.reality_handshake_server,"server_port":input.reality_handshake_port}
             });
         } else if protocol == "anytls"
@@ -815,12 +845,57 @@ pub(crate) async fn reload(config: &Config, mode: &ReloadMode) -> Result<()> {
 }
 
 async fn reload_service(config: &Config, mode: &ReloadMode) -> Result<()> {
+    if config.reload_command.is_none()
+        && matches!(mode, ReloadMode::Restart)
+        && Path::new("/sbin/rc-service").exists()
+    {
+        let dead_before = core_pids(config, true).is_ok_and(|pids| pids.is_empty());
+        if dead_before {
+            // OpenRC leaves a stale pidfile in [ crashed ] state; zap clears it before start.
+            let _ = run(
+                command("/sbin/rc-service", &["sing-box", "zap"]),
+                "zap crashed sing-box service",
+            )
+            .await;
+            run(
+                command("/sbin/rc-service", &["sing-box", "start"]),
+                "start sing-box",
+            )
+            .await?;
+        } else if let Err(restart_err) = run(
+            command("/sbin/rc-service", &["sing-box", "restart"]),
+            "reload sing-box",
+        )
+        .await
+        {
+            if core_pids(config, true).is_ok_and(|pids| pids.is_empty()) {
+                let _ = run(
+                    command("/sbin/rc-service", &["sing-box", "zap"]),
+                    "zap crashed sing-box service",
+                )
+                .await;
+                run(
+                    command("/sbin/rc-service", &["sing-box", "start"]),
+                    "start sing-box after crashed restart",
+                )
+                .await
+                .with_context(|| {
+                    format!("fallback start after OpenRC restart failed: {restart_err:#}")
+                })?;
+            } else {
+                return Err(restart_err);
+            }
+        }
+        run(
+            command("/sbin/rc-service", &["sing-box", "status"]),
+            "check sing-box service after activation",
+        )
+        .await?;
+        return Ok(());
+    }
     let cmd = match &config.reload_command {
         Some(spec) => configured_command(spec)?,
         None => match mode {
-            ReloadMode::Restart if Path::new("/sbin/rc-service").exists() => {
-                command("/sbin/rc-service", &["sing-box", "restart"])
-            }
             ReloadMode::Restart => command("systemctl", &["restart", "sing-box"]),
             ReloadMode::Sighup => {
                 let pids = core_pids(config, true)?;
@@ -834,13 +909,35 @@ async fn reload_service(config: &Config, mode: &ReloadMode) -> Result<()> {
     };
     run(cmd, "reload sing-box").await?;
     if config.reload_command.is_none() && matches!(mode, ReloadMode::Restart) {
-        let status = if Path::new("/sbin/rc-service").exists() {
-            command("/sbin/rc-service", &["sing-box", "status"])
-        } else {
-            command("systemctl", &["is-active", "--quiet", "sing-box"])
-        };
-        run(status, "check sing-box service after activation").await?;
+        run(
+            command("systemctl", &["is-active", "--quiet", "sing-box"]),
+            "check sing-box service after activation",
+        )
+        .await?;
     }
+    Ok(())
+}
+
+pub(crate) async fn check_installed_config(config: &Config) -> Result<()> {
+    let mut check = Command::new(&config.singbox_bin);
+    check
+        .arg("check")
+        .arg("-c")
+        .arg(&config.singbox_config_path);
+    run(check, "sing-box check installed config").await?;
+    Ok(())
+}
+
+pub(crate) async fn recover_core(config: &Config) -> Result<()> {
+    check_installed_config(config)
+        .await
+        .context("validate installed sing-box config before recovery")?;
+    reload(config, &ReloadMode::Restart)
+        .await
+        .context("restart sing-box during watchdog recovery")?;
+    confirm_stats(config)
+        .await
+        .context("confirm sing-box stats after watchdog recovery")?;
     Ok(())
 }
 
@@ -934,6 +1031,33 @@ fn credentials(config: &Value) -> BTreeSet<Credential<'_>> {
     credentials
 }
 
+fn reality_short_ids(config: &Value) -> BTreeSet<(Option<&str>, String)> {
+    let mut ids = BTreeSet::new();
+    for inbound in config["inbounds"].as_array().into_iter().flatten() {
+        let Some(reality) = inbound.pointer("/tls/reality") else {
+            continue;
+        };
+        if reality.get("enabled") == Some(&Value::Bool(false)) {
+            continue;
+        }
+        let tag = inbound["tag"].as_str();
+        match reality.get("short_id") {
+            Some(Value::Array(items)) => {
+                for item in items {
+                    if let Some(id) = item.as_str() {
+                        ids.insert((tag, id.to_ascii_lowercase()));
+                    }
+                }
+            }
+            Some(Value::String(id)) => {
+                ids.insert((tag, id.to_ascii_lowercase()));
+            }
+            _ => {}
+        }
+    }
+    ids
+}
+
 fn removes_credentials(path: &Path, candidate: &Value) -> bool {
     if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         return false;
@@ -944,6 +1068,7 @@ fn removes_credentials(path: &Path, candidate: &Value) -> bool {
         .is_some_and(|old| {
             !credentials(&old).is_subset(&credentials(candidate))
                 || !managed_relays(&old).is_subset(&managed_relays(candidate))
+                || !reality_short_ids(&old).is_subset(&reality_short_ids(candidate))
         })
 }
 
@@ -1192,6 +1317,7 @@ pub async fn apply(
     prune_anytls_pems(path, &pems)?;
     store.set_text("current_config_sha256", &config_digest)?;
     store.set_text("current_base_sha256", &digest)?;
+    store.set_applied_agent_version(env!("CARGO_PKG_VERSION"))?;
     store.set_text("current_hash", hash)?;
     Ok(start)
 }
@@ -1901,6 +2027,53 @@ mod tests {
     }
 
     #[test]
+    fn removes_credentials_detects_reality_short_id_removal() -> Result<()> {
+        let installed = tempfile::NamedTempFile::new()?;
+        let original = json!({"inbounds":[
+            {
+                "type":"vless",
+                "tag":"vision",
+                "users":[{"name":"alice#jp1","uuid":"uuid1"}],
+                "tls":{
+                    "enabled":true,
+                    "reality":{
+                        "enabled":true,
+                        "private_key":"reality-key",
+                        "short_id":["aabb","ccdd"]
+                    }
+                }
+            }
+        ]});
+        fs::write(installed.path(), serde_json::to_vec(&original)?)?;
+
+        // Removing a legacy short_id while keeping all users identical is a credential withdrawal.
+        let mut shrunk = original.clone();
+        shrunk["inbounds"][0]["tls"]["reality"]["short_id"] = json!(["aabb"]);
+        assert!(removes_credentials(installed.path(), &shrunk));
+
+        // Replacing a short_id with a different one also removes the old short_id.
+        let mut rotated = original.clone();
+        rotated["inbounds"][0]["tls"]["reality"]["short_id"] = json!(["aabb", "eeff"]);
+        assert!(removes_credentials(installed.path(), &rotated));
+
+        // Moving a short_id to another inbound tag still removes it from the original inbound.
+        let mut moved = shrunk.clone();
+        moved["inbounds"].as_array_mut().unwrap().push(json!({
+            "type":"vless",
+            "tag":"vision-2",
+            "users":[],
+            "tls":{"enabled":true,"reality":{"enabled":true,"short_id":["ccdd"]}}
+        }));
+        assert!(removes_credentials(installed.path(), &moved));
+
+        // Adding a new short_id (even with uppercase hex for existing entries) is additive, not a withdrawal.
+        let mut additive = original;
+        additive["inbounds"][0]["tls"]["reality"]["short_id"] = json!(["AABB", "ccdd", "eeff"]);
+        assert!(!removes_credentials(installed.path(), &additive));
+        Ok(())
+    }
+
+    #[test]
     fn render_preserves_panel_routes_and_outbounds_across_syncs() -> Result<()> {
         let route = json!({
             "final":"direct",
@@ -1990,6 +2163,69 @@ mod tests {
         assert_eq!(config["experimental"]["cache_file"]["enabled"], true);
         assert_eq!(config["dns"]["servers"], json!([]));
         Ok(())
+    }
+
+    #[test]
+    fn reality_short_ids_normalize_deduplicate_and_preserve_legacy_fallback() -> Result<()> {
+        let base_vless = json!({
+            "protocol":"vless","tag":"vision","tag_suffix":"jp1","listen":"::","listen_port":1234,
+            "tls_sni":"hello.example","flow":"xtls-rprx-vision","reality_private_key":"reality-key",
+            "reality_short_id":"abcd","reality_handshake_server":"hello.example","reality_handshake_port":444,
+            "users":[{"uid":"u1","uuid":"uuid1"}]
+        });
+
+        // Multi-short_id normalizes to lowercase and deduplicates while preserving order.
+        let mut multi = base_vless.clone();
+        multi["reality_short_ids"] =
+            json!(["AABB", "1234", "aabb", "0123456789ABCDEF", "1234", "ef"]);
+        let config = render(&desired(json!([multi])), json!({}))?;
+        assert_eq!(
+            config["inbounds"][0]["tls"]["reality"]["short_id"],
+            json!(["aabb", "1234", "0123456789abcdef", "ef"])
+        );
+
+        // Legacy fallback when reality_short_ids is omitted, empty, or null.
+        for fallback in [None, Some(json!([])), Some(Value::Null)] {
+            let mut legacy = base_vless.clone();
+            if let Some(value) = fallback {
+                legacy["reality_short_ids"] = value;
+            }
+            let config = render(&desired(json!([legacy])), json!({}))?;
+            assert_eq!(
+                config["inbounds"][0]["tls"]["reality"]["short_id"],
+                json!(["abcd"])
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reality_short_ids_reject_invalid_entries() {
+        for bad in [
+            json!([""]),
+            json!(["abc"]),
+            json!(["zzzz"]),
+            json!(["0123456789abcdef00"]),
+            json!(["ab cd"]),
+            json!(["abcd", "bad!"]),
+            json!(["abcd", "123"]),
+            json!(["abcd", ""]),
+        ] {
+            let vless = json!({
+                "protocol":"vless","tag":"vision","listen":"::","listen_port":1234,
+                "tls_sni":"hello.example","reality_private_key":"reality-key",
+                "reality_short_id":"abcd","reality_short_ids":bad,
+                "reality_handshake_server":"hello.example","reality_handshake_port":444,
+                "users":[{"uid":"u1","uuid":"uuid1"}]
+            });
+            let err = render(&desired(json!([vless])), json!({}))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("invalid reality_short_id"),
+                "expected invalid reality_short_id error for {bad}, got: {err}"
+            );
+        }
     }
 
     #[test]
@@ -2106,6 +2342,7 @@ mod tests {
         config.reload_command = Some(CommandSpec::Args(vec!["/bin/true".into()]));
         apply(&config, &mut store, &desired, "new").await?;
         assert_eq!(store.text("current_hash")?, "new");
+        assert_eq!(store.applied_agent_version()?, env!("CARGO_PKG_VERSION"));
         drop(store);
         fs::remove_dir_all(dir)?;
         Ok(())

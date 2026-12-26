@@ -3,12 +3,16 @@ package handler
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"singplane/server/internal/db"
 	"singplane/server/internal/service"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const upsertSetting = "INSERT INTO system_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
@@ -45,6 +49,119 @@ var subAuditRanges = map[string][2]int{
 	"probe_timeout_secs":      {2, 15},
 }
 
+var uiAppearanceKeys = []string{
+	"ui_site_name",
+	"ui_site_subtitle",
+	"ui_theme_accent",
+	"ui_site_icon",
+}
+
+var uiThemeAccentPresets = map[string]bool{
+	"lavender": true, "ocean": true, "emerald": true, "indigo": true,
+	"rose": true, "amber": true, "crimson": true, "graphite": true,
+}
+
+var uiSiteIconPresets = map[string]bool{
+	"layers": true, "globe": true, "shield": true, "cpu": true,
+	"sparkles": true, "compass": true, "zap": true, "orbit": true,
+}
+
+var uiSiteIconDataPrefixes = []string{
+	"data:image/png;base64,",
+	"data:image/webp;base64,",
+	"data:image/jpeg;base64,",
+	"data:image/x-icon;base64,",
+}
+
+const (
+	maxUISiteIconBytes        = 65536
+	maxUIDashboardLayoutBytes = 16384
+)
+
+func hasControlRune(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func validHexColor(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for i := 1; i < 7; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateUISiteIcon(v string) error {
+	if v == "" || uiSiteIconPresets[v] {
+		return nil
+	}
+	if len(v) > maxUISiteIconBytes {
+		return bad("ui_site_icon must be at most 65536 bytes")
+	}
+	for _, prefix := range uiSiteIconDataPrefixes {
+		if strings.HasPrefix(v, prefix) {
+			payload := v[len(prefix):]
+			if payload == "" || hasControlRune(payload) {
+				return bad("invalid ui_site_icon data URL")
+			}
+			decoded, err := base64.StdEncoding.DecodeString(payload)
+			if err != nil || len(decoded) == 0 {
+				return bad("invalid ui_site_icon base64 data")
+			}
+			return nil
+		}
+	}
+	return bad("invalid ui_site_icon")
+}
+
+func validateUIDashboardLayout(v string) error {
+	if v == "" {
+		return nil
+	}
+	if len(v) > maxUIDashboardLayoutBytes {
+		return bad("ui_dashboard_layout must be at most 16384 bytes")
+	}
+	raw := []byte(v)
+	if !json.Valid(raw) {
+		return bad("ui_dashboard_layout must be valid JSON")
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return bad("ui_dashboard_layout must be a JSON object")
+	}
+	return nil
+}
+
+func (a *API) uiAppearance(_ http.ResponseWriter, r *http.Request) (any, error) {
+	result := make(map[string]string, len(uiAppearanceKeys))
+	for _, k := range uiAppearanceKeys {
+		result[k] = db.Defaults[k]
+	}
+	rows, err := a.db.QueryContext(r.Context(),
+		"SELECT key,value FROM system_settings WHERE key IN ('ui_site_name','ui_site_subtitle','ui_theme_accent','ui_site_icon')")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		result[k] = v
+	}
+	return result, rows.Err()
+}
+
 func knownPublicSetting(key string) bool {
 	_, auditNumber := subAuditRanges[key]
 	_, known := db.Defaults[key]
@@ -74,8 +191,11 @@ func (a *API) getSettings(_ http.ResponseWriter, r *http.Request) (any, error) {
 	settings["tg_bot_token"] = ""
 	delete(settings, "mrs_global_config")
 	delete(settings, "sub_global_config")
-	delete(settings, "_member_descriptor_key")
-	delete(settings, "_sub_audit_key")
+	for k := range settings {
+		if strings.HasPrefix(k, "_") {
+			delete(settings, k)
+		}
+	}
 	delete(settings, "mrs_global_updated_at")
 	delete(settings, "sub_global_updated_at")
 	settings["legacy_tier_tokens"] = ""
@@ -172,9 +292,38 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) (any, error) {
 			if v == "" {
 				continue
 			}
-		case "tg_enabled", "sub_enable_ipv6", "sub_enable_fakeip", "sub_audit_enabled", "probe_enabled", "panel_group_hidden":
+		case "tg_enabled", "sub_enable_ipv6", "sub_enable_fakeip", "sub_audit_enabled", "probe_enabled", "panel_group_hidden", "reality_allow_legacy_short_id":
 			if v != "true" && v != "false" {
 				return nil, bad(k + " must be true or false")
+			}
+			if k == "reality_allow_legacy_short_id" && v == "false" {
+				rows, err := tx.QueryContext(r.Context(), `SELECT DISTINCT n.code, n.agent_version
+					FROM endpoints e JOIN nodes n ON n.id=e.physical_node_id
+					WHERE e.enabled=1 AND e.protocol='vless' AND e.reality_private_key<>'' AND n.status='active' AND n.retiring_at=0
+					ORDER BY n.code`)
+				if err != nil {
+					return nil, err
+				}
+				var unupgraded []string
+				for rows.Next() {
+					var code, agentVersion string
+					if err := rows.Scan(&code, &agentVersion); err != nil {
+						rows.Close()
+						return nil, err
+					}
+					if !service.AgentSupportsMultiShortID(agentVersion) {
+						unupgraded = append(unupgraded, code)
+					}
+				}
+				if err := rows.Close(); err != nil {
+					return nil, err
+				}
+				if err := rows.Err(); err != nil {
+					return nil, err
+				}
+				if len(unupgraded) > 0 {
+					return nil, apiError{http.StatusConflict, "cannot disable legacy Reality short_id while active nodes are below Agent v1.2.2: " + strings.Join(unupgraded, ", ")}
+				}
 			}
 		case "singbox_sha256_amd64", "singbox_sha256_arm64":
 			if v != "" && !service.ValidSHA256(v) {
@@ -187,6 +336,34 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) (any, error) {
 		case "singbox_release_base", "sub_base_url", "panel_base_url":
 			if !validBaseURL(v) {
 				return nil, bad("invalid base URL")
+			}
+		case "ui_site_name":
+			if hasControlRune(v) {
+				return nil, bad("ui_site_name must not contain control characters")
+			}
+			v = strings.TrimSpace(v)
+			if utf8.RuneCountInString(v) > 32 {
+				return nil, bad("ui_site_name must be at most 32 characters")
+			}
+		case "ui_site_subtitle":
+			if hasControlRune(v) {
+				return nil, bad("ui_site_subtitle must not contain control characters")
+			}
+			v = strings.TrimSpace(v)
+			if utf8.RuneCountInString(v) > 40 {
+				return nil, bad("ui_site_subtitle must be at most 40 characters")
+			}
+		case "ui_theme_accent":
+			if v != "" && !uiThemeAccentPresets[v] && !validHexColor(v) {
+				return nil, bad("invalid ui_theme_accent")
+			}
+		case "ui_site_icon":
+			if err := validateUISiteIcon(v); err != nil {
+				return nil, err
+			}
+		case "ui_dashboard_layout":
+			if err := validateUIDashboardLayout(v); err != nil {
+				return nil, err
 			}
 		}
 		if strings.HasPrefix(k, "singbox_sha256_") {

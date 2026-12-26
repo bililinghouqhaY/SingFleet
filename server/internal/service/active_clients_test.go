@@ -143,8 +143,8 @@ func TestActiveClientsValidationAndPruning(t *testing.T) {
 	broad4.IPPrefix, broad6.IPPrefix = "10.0.0.0/7", "2000::/15"
 	rows := []service.ActiveClientObservation{base, old, past, badPrefix, badTag, longTag, unknown, fresh, placeholder, broad4, broad6}
 	alerts, err := service.SaveActiveClients(ctx, tx, 1, rows, now)
-	if err != nil || len(alerts) != 1 {
-		t.Fatal(alerts, err)
+	if err != nil || len(alerts) != 0 {
+		t.Fatal("single dual-stack pair (1 IPv4 + 1 IPv6) should not trigger limit=2", alerts, err)
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
@@ -341,5 +341,59 @@ func TestActiveClientsExcludesRelayAndPrivatePrefixes(t *testing.T) {
 	out, err := service.QueryActiveDevices(ctx, d, now)
 	if err != nil || len(out.Users) != 1 || out.Users[0].ActivePrefixes != 1 || out.Users[0].Exceeded {
 		t.Fatalf("expected 1 public prefix without alert, got %+v err=%v", out, err)
+	}
+}
+
+func TestActiveClientsDualStackDeduplication(t *testing.T) {
+	ctx := context.Background()
+	d := fixture(t)
+	if err := service.EnsureActiveClientsSchema(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	activeEventFixture(t, d)
+	execSQL(t, d, `UPDATE endpoints SET relay_node_id=NULL WHERE id=1`)
+	execSQL(t, d, `INSERT OR REPLACE INTO system_settings VALUES ('active_ip_limit','4'),('active_ip_window_minutes','10')`)
+	const now = int64(1700000000)
+
+	tx := activeTx(t, d)
+	// 3 IPv4 + 2 IPv6 = max(3, 2) = 3 effective networks (< limit 4) -> no alert.
+	alerts, err := service.SaveActiveClients(ctx, tx, 1, []service.ActiveClientObservation{
+		{TagSuffix: "edge-a", UID: "user-z", IPPrefix: "192.0.2.10/24", ConnCount: 10, SeenAt: now},
+		{TagSuffix: "edge-a", UID: "user-z", IPPrefix: "198.51.100.10/24", ConnCount: 8, SeenAt: now},
+		{TagSuffix: "edge-a", UID: "user-z", IPPrefix: "203.0.113.10/24", ConnCount: 5, SeenAt: now},
+		{TagSuffix: "edge-a", UID: "user-z", IPPrefix: "2001:db8:1::1/48", ConnCount: 1, SeenAt: now},
+		{TagSuffix: "edge-a", UID: "user-z", IPPrefix: "2001:db8:2::1/48", ConnCount: 1, SeenAt: now},
+	}, now)
+	if err != nil || len(alerts) != 0 {
+		t.Fatalf("dual-stack 3 IPv4 + 2 IPv6 must not exceed limit=4: alerts=%+v err=%v", alerts, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := service.QueryActiveDevices(ctx, d, now)
+	if err != nil || len(out.Users) != 1 || out.Users[0].ActivePrefixes != 3 || out.Users[0].Exceeded {
+		t.Fatalf("expected 3 effective prefixes without alert, got %+v err=%v", out, err)
+	}
+
+	// Adding a 4th distinct IPv4 network pushes max(4, 2) = 4 >= limit -> triggers alert with breakdown.
+	tx = activeTx(t, d)
+	alerts, err = service.SaveActiveClients(ctx, tx, 1, []service.ActiveClientObservation{
+		{TagSuffix: "edge-a", UID: "user-z", IPPrefix: "198.18.0.1/24", ConnCount: 2, SeenAt: now}, // FakeIP ignored
+		{TagSuffix: "edge-a", UID: "user-z", IPPrefix: "1.1.1.1/24", ConnCount: 2, SeenAt: now},
+	}, now)
+	if err != nil || len(alerts) != 1 {
+		t.Fatalf("expected alert when 4th IPv4 prefix arrives: alerts=%+v err=%v", alerts, err)
+	}
+	for _, want := range []string{"4 个公网网段", "IPv4 4 / IPv6 2"} {
+		if !strings.Contains(alerts[0].Message, want) {
+			t.Fatalf("alert message %q missing %q", alerts[0].Message, want)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	out, err = service.QueryActiveDevices(ctx, d, now)
+	if err != nil || len(out.Users) != 1 || out.Users[0].ActivePrefixes != 4 || !out.Users[0].Exceeded {
+		t.Fatalf("expected 4 effective prefixes and exceeded=true, got %+v err=%v", out, err)
 	}
 }

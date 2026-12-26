@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { ref, useId, watch } from 'vue'
-import { AlertTriangle, Copy, RefreshCw, X } from 'lucide-vue-next'
+import { AlertTriangle, CheckCircle2, Copy, RefreshCw, X, XCircle } from 'lucide-vue-next'
 import { copyText } from '../../lib/api'
+import type { MihomoValidationResult } from '../../types'
 
 const props = defineProps<{
   loading: boolean
   yaml: string
   warnings: string[]
   stats: { providers: number; proxies: number; groups: number; rules: number; rule_providers: number } | null
+  validation?: MihomoValidationResult | null
   title: string
 }>()
 const emit = defineEmits<{ close: []; refresh: [] }>()
@@ -39,6 +41,12 @@ async function copy() {
         <div v-if="stats" class="stats">
           <span v-for="(label, key) in labels" :key="key" class="stat">{{ label }} <b>{{ stats[key] }}</b></span>
         </div>
+        <div v-if="validation?.enabled" :class="['validation-banner', validation.ok ? 'ok' : 'fail']" role="status">
+          <CheckCircle2 v-if="validation.ok" :size="15" />
+          <XCircle v-else :size="15" />
+          <span v-if="validation.ok">Mihomo 内核格式校验通过<template v-if="validation.version">（{{ validation.version }}）</template></span>
+          <span v-else>Mihomo 内核格式校验未通过<template v-if="validation.version">（{{ validation.version }}）</template>：{{ validation.error || '配置存在语法或引用错误' }}</span>
+        </div>
         <ul v-if="warnings.length" class="warnings">
           <li v-for="(warning, i) in warnings" :key="i"><AlertTriangle :size="15" />{{ warning }}</li>
         </ul>
@@ -61,5 +69,8 @@ async function copy() {
 .stat b { font-size: 14px; }
 .warnings { display: grid; gap: 5px; list-style: none; margin: 0 0 14px; padding: 10px 12px; border-radius: 12px; color: var(--amber); background: var(--amber-bg); }
 .warnings li { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.validation-banner { display: flex; align-items: baseline; gap: 8px; margin: 0 0 14px; padding: 9px 12px; border-radius: 12px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.validation-banner.ok { color: var(--green, #15803d); background: color-mix(in srgb, var(--green, #15803d) 12%, transparent); }
+.validation-banner.fail { color: var(--red, #dc2626); background: color-mix(in srgb, var(--red, #dc2626) 12%, transparent); }
 pre { max-height: min(55dvh, 640px); overflow: auto; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--field); margin: 0; line-height: 1.65; tab-size: 2; }
 </style>

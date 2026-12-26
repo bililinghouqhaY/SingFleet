@@ -188,6 +188,14 @@ impl Store {
         atomic_write(&self.dir.join(name), value.as_bytes())
     }
 
+    pub fn applied_agent_version(&self) -> Result<String> {
+        Ok(self.text("applied_agent_version")?.trim().to_owned())
+    }
+
+    pub fn set_applied_agent_version(&self, version: &str) -> Result<()> {
+        self.set_text("applied_agent_version", version.trim())
+    }
+
     pub fn flush(&mut self) -> Result<()> {
         if self.dirty {
             let path = self.dir.join("pending_traffic.json");
@@ -503,6 +511,18 @@ mod tests {
         let record: serde_json::Value = serde_json::from_slice(&fs::read(archive.path())?)?;
         assert_eq!(record["report_id"], "ambiguous");
         assert_eq!(record["traffic"], old["traffic"]);
+        Ok(())
+    }
+
+    #[test]
+    fn applied_agent_version_defaults_empty_and_persists_across_restarts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        assert_eq!(store.applied_agent_version()?, "");
+        store.set_applied_agent_version("1.3.0")?;
+        drop(store);
+        let store = Store::open(dir.path())?;
+        assert_eq!(store.applied_agent_version()?, "1.3.0");
         Ok(())
     }
 }

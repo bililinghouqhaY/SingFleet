@@ -33,7 +33,8 @@ func (a *API) subAudit(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	q := r.URL.Query()
-	filter := service.SubAuditFilter{Hours: hours, Kind: q.Get("kind")}
+	revealIP := q.Get("reveal_ip") == "1" || q.Get("reveal_ip") == "true"
+	filter := service.SubAuditFilter{Hours: hours, Kind: q.Get("kind"), RevealIP: revealIP}
 	switch filter.Kind {
 	case "", "sub", "mrs", "legacy":
 	default:
@@ -63,5 +64,7 @@ func (a *API) userSubAudit(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	return service.QueryUserSubAudit(r.Context(), a.db, id, hours)
+	q := r.URL.Query()
+	revealIP := q.Get("reveal_ip") == "1" || q.Get("reveal_ip") == "true"
+	return service.QueryUserSubAuditWithReveal(r.Context(), a.db, id, hours, revealIP)
 }

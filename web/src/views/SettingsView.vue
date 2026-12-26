@@ -43,6 +43,7 @@ const defaults: Settings = {
   sec_block_smtp_egress: 'true',
   sec_block_bt_egress: 'true',
   sec_track_active_ips: 'true',
+  reality_allow_legacy_short_id: 'true',
   active_ip_window_minutes: '10',
   active_ip_limit: '4',
   token_bruteforce_window_minutes: '10',
@@ -123,11 +124,17 @@ const probePresets = [
   { label: '12 小时', value: '720' },
   { label: '24 小时', value: '1440' },
 ]
-const defenseSwitches = [
+const defenseSwitches: { key: string; label: string; hint: string; full?: boolean }[] = [
   { key: 'sec_block_private_egress', label: '阻断代理访问内网与云元数据', hint: '防止 SSRF 与机房内网扫描，自动放行 DE2 隐身面板。' },
   { key: 'sec_block_smtp_egress', label: '阻断 SMTP 邮件端口出站', hint: '拦截 25、465、587 和 2525 端口，减少垃圾邮件滥用导致的节点封禁。' },
   { key: 'sec_block_bt_egress', label: '阻断 BitTorrent / P2P 协议出站', hint: '降低节点收到 DMCA 版权投诉的风险。' },
   { key: 'sec_track_active_ips', label: '观测节点活跃源 IP 与并发设备', hint: '按活跃网段识别可能直接共享 UUID 或密码的成员。' },
+  {
+    key: 'reality_allow_legacy_short_id',
+    label: 'Reality 兼容旧共享 ShortID（平滑过渡模式）',
+    hint: '开启时，节点同时接受成员专属 ShortID 与线路原共享 ShortID，确保升级推送期间未刷新订阅的客户端零断网；确认所有成员均已更新订阅后可关闭，实现彻底的单用户 ShortID 隔离。',
+    full: true,
+  },
 ]
 const defenseFields = [
   { key: 'active_ip_window_minutes', label: '并发设备检测窗口（分钟）', min: 1, max: 120 },
@@ -150,6 +157,14 @@ const intSettingKeys = new Set([
 ])
 function save() {
   if (templateError.value) return
+  if (
+    changes.value.reality_allow_legacy_short_id === 'false' &&
+    !window.confirm(
+      '关闭「兼容旧共享 ShortID」后，所有节点将立刻停止接受旧线路共享 ShortID，未刷新订阅的客户端将无法连接 VLESS Reality 线路（且要求所有活跃 Reality 节点均已升级到 Agent v1.2.2+）。确认继续关闭吗？',
+    )
+  ) {
+    return
+  }
   run(async () => {
     const payload = Object.fromEntries(
       Object.entries(changes.value).map(([k, v]) => {
@@ -267,7 +282,7 @@ function remove(k: Passkey) {
           <div class="card-title"><ShieldCheck :size="19" /><h2>节点出站防护与主动风控</h2></div>
         </header>
         <div class="form-grid defense-switches">
-          <label v-for="option in defenseSwitches" :key="option.key" class="check-row">
+          <label v-for="option in defenseSwitches" :key="option.key" class="check-row" :class="{ full: option.full }">
             <input v-model="form[option.key]" type="checkbox" true-value="true" false-value="false" />
             <span>{{ option.label }}<small>{{ option.hint }}</small></span>
           </label>

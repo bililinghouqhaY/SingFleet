@@ -17,6 +17,7 @@ import {
   Network,
   QrCode,
   RotateCw,
+  ShieldAlert,
 } from 'lucide-vue-next'
 import { api, copyText, errorText, notify, useAction } from '../lib/api'
 import { useSecretLifetime } from '../lib/secrets'
@@ -183,22 +184,31 @@ async function verifyMember() {
   if (!props.uid || !status.authenticated || status.must_enroll_passkey || status.user?.uid !== props.uid)
     throw new Error('成员会话已变更，请刷新页面')
 }
-function rotate(scope: Subscription) {
+function rotate(scope: Subscription | 'all') {
   if (scope === 'sub' && !isSubEnabled(data.value)) return
-  const message = scope === 'sub'
-    ? '仅轮换标准节点订阅链接（MRS 链接保持不变，刷新后自动同步新节点源）'
-    : '仅轮换 MRS 聚合订阅链接（标准订阅链接保持不变）'
+  const message =
+    scope === 'all'
+      ? '确认紧急全量重置？\n\n将同时重置您的全部订阅链接 + VLESS UUID + Hysteria2 / AnyTLS 密码 + 专属 Reality ShortID；约 30 秒内全网节点生效，旧 YAML / 节点配置将彻底失效，您需要在各设备重新拉取新订阅。'
+      : scope === 'sub'
+        ? '仅轮换标准节点订阅链接（MRS 链接保持不变，刷新后自动同步新节点源）'
+        : '仅轮换 MRS 聚合订阅链接（标准订阅链接保持不变）'
   if (!window.confirm(message)) return
   return run(async () => {
-    if (revealed.value?.kind === scope || qrModal.value) invalidate()
+    if (scope === 'all' || revealed.value?.kind === scope || qrModal.value) invalidate()
     const expectedUID = props.uid
     await verifyMember()
     if (ended || props.uid !== expectedUID) return
     const links = await api<SubscriptionLinks>('portal/rotate-token', 'POST', { expected_uid: expectedUID, scope })
     if (ended || props.uid !== expectedUID) return
-    if (revealed.value?.kind === scope || qrModal.value) invalidate()
+    if (scope === 'all' || revealed.value?.kind === scope || qrModal.value) invalidate()
     if (data.value) Object.assign(data.value, links)
-    notify(scope === 'sub' ? '标准订阅链接已轮换' : 'MRS 订阅链接已轮换')
+    notify(
+      scope === 'all'
+        ? '已全量重置订阅链接与节点代理密钥（约 30 秒内生效，请在客户端更新订阅）'
+        : scope === 'sub'
+          ? '标准订阅链接已轮换'
+          : 'MRS 订阅链接已轮换',
+    )
   })
 }
 function addKey() {
@@ -371,6 +381,20 @@ function subscriptionAction(kind: Subscription, action: 'reveal' | 'copy' | 'imp
                 </button>
               </template>
             </article>
+            <footer class="emergency-reset-box">
+              <div class="emergency-reset-copy">
+                <strong><ShieldAlert :size="15" aria-hidden="true" />节点代理密钥紧急重置</strong>
+                <p>若怀疑配置文件（YAML）或节点凭证泄露，可一次性重置所有订阅链接及节点代理密钥（UUID / 密码 / Reality ShortID），约 30 秒内全网生效。</p>
+              </div>
+              <button
+                type="button"
+                class="btn mini emergency-reset-btn"
+                :disabled="busy || loading"
+                @click="rotate('all')"
+              >
+                <ShieldAlert :size="14" />疑似配置泄露？重置节点代理密钥
+              </button>
+            </footer>
           </section>
           <section class="glass panel member-reliability">
             <header class="card-head reliability-head">
@@ -466,5 +490,39 @@ function subscriptionAction(kind: Subscription, action: 'reveal' | 'copy' | 'imp
   color: var(--amber);
   font-size: 13px;
   line-height: 1.5;
+}
+.emergency-reset-box {
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--amber) 26%, var(--line));
+  background: color-mix(in srgb, var(--amber-bg) 52%, transparent);
+  display: grid;
+  gap: 10px;
+}
+.emergency-reset-copy {
+  display: grid;
+  gap: 4px;
+}
+.emergency-reset-copy strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--amber);
+}
+.emergency-reset-copy p {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.emergency-reset-btn {
+  justify-self: start;
+  color: var(--amber);
+  background: var(--amber-bg);
+  border-color: color-mix(in srgb, var(--amber) 34%, var(--line));
+}
+.emergency-reset-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--amber-bg) 78%, var(--amber) 22%);
 }
 </style>

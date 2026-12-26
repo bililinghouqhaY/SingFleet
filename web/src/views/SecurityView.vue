@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, Ban, Gauge, KeyRound, LockKeyhole, Monitor, Network, RefreshCw, ShieldAlert, UsersRound } from 'lucide-vue-next'
+import { Activity, Ban, Check, Copy, Eye, EyeOff, Gauge, KeyRound, LockKeyhole, Monitor, Network, RefreshCw, ShieldAlert, UsersRound } from 'lucide-vue-next'
 import PageHead from '../components/PageHead.vue'
 import LoadState from '../components/LoadState.vue'
-import { api, ApiError, errorText, items, useAction } from '../lib/api'
+import { api, ApiError, copyText, errorText, items, notify, useAction } from '../lib/api'
 import { date, tiers } from '../lib/display'
-import type { ActiveDevicesResponse, ActiveDeviceUser, IPBan, SecurityOverviewResponse, SecuritySeverity, User } from '../types'
+import { useSecretLifetime } from '../lib/secrets'
+import type { ActiveDevicesResponse, ActiveDeviceUser, IPBan, SecurityEvent, SecurityOverviewResponse, SecuritySeverity, User } from '../types'
 
 const tabs = [
   { id: 'active', label: '实时并发设备', icon: Monitor },
@@ -25,15 +26,81 @@ const tab = ref<(typeof tabs)[number]['id']>('active')
 const hours = ref(24), category = ref(''), severity = ref<SecuritySeverity | ''>('')
 const active = ref<ActiveDevicesResponse>(), overview = ref<SecurityOverviewResponse>()
 const loading = ref(true), error = ref('')
+const revealAll = ref(false)
+const revealedEvents = ref<Record<number, boolean>>({})
+const revealedBans = ref<Record<number, boolean>>({})
+const revealing = ref(false)
+const copiedKey = ref('')
 const now = ref(Math.floor(Date.now() / 1000))
 const activeBans = computed(() => (overview.value?.bans ?? []).filter(b => !b.expires_at || b.expires_at > now.value))
 const banForm = ref({ ip: '', reason: '', duration_minutes: 30 })
 const { busy, run } = useAction()
-let generation = 0, clock = 0, poll = 0, fetching = false
+let generation = 0, clock = 0, poll = 0, copyTimer = 0, fetching = false
+
+function stripRawIPs(data: SecurityOverviewResponse): SecurityOverviewResponse {
+  return {
+    ...data,
+    ...(data.events ? { events: data.events.map(({ ip_raw: _raw, ...rest }) => rest) } : {}),
+    ...(data.bans ? { bans: data.bans.map(({ ip_raw: _raw, ...rest }) => rest) } : {}),
+  }
+}
+function scrubOverviewIPs() {
+  if (overview.value) overview.value = stripRawIPs(overview.value)
+}
+function hideAllIPs() {
+  revealAll.value = false
+  revealedEvents.value = {}
+  revealedBans.value = {}
+  revealing.value = false
+  copiedKey.value = ''
+  clearTimeout(copyTimer)
+  scrubOverviewIPs()
+}
+const secretLifetime = useSecretLifetime(hideAllIPs)
+
+function hasAnyRowRevealed() {
+  return Object.keys(revealedEvents.value).length > 0 || Object.keys(revealedBans.value).length > 0
+}
+function isEventRevealed(e: SecurityEvent) {
+  return Boolean((revealAll.value || revealedEvents.value[e.id]) && e.ip_raw)
+}
+function isBanRevealed(b: IPBan) {
+  return Boolean((revealAll.value || revealedBans.value[b.id]) && b.ip_raw)
+}
+function banDisplayIP(ban: IPBan) {
+  return isBanRevealed(ban) && ban.ip_raw ? ban.ip_raw : (ban.ip_masked || ban.ip_prefix || '—')
+}
+function buildOverviewPath(withRevealIp: boolean) {
+  const query = new URLSearchParams()
+  if (tab.value === 'events') {
+    query.set('hours', String(hours.value))
+    if (category.value) query.set('category', category.value)
+    if (severity.value) query.set('severity', severity.value)
+  }
+  if (withRevealIp) query.set('reveal_ip', '1')
+  return 'admin/security/overview' + (query.size ? '?' + query : '')
+}
+function pruneRevealed(data: SecurityOverviewResponse) {
+  const eventIds = new Set((data.events ?? []).filter(e => e.ip_raw).map(e => e.id))
+  const banIds = new Set((data.bans ?? []).filter(b => b.ip_raw).map(b => b.id))
+  const nextEvents: Record<number, boolean> = {}
+  for (const key of Object.keys(revealedEvents.value)) {
+    const id = Number(key)
+    if (eventIds.has(id)) nextEvents[id] = true
+  }
+  const nextBans: Record<number, boolean> = {}
+  for (const key of Object.keys(revealedBans.value)) {
+    const id = Number(key)
+    if (banIds.has(id)) nextBans[id] = true
+  }
+  revealedEvents.value = nextEvents
+  revealedBans.value = nextBans
+}
 
 async function load(quiet = false) {
   const request = ++generation
   fetching = true
+  revealing.value = false
   loading.value = !quiet
   error.value = ''
   try {
@@ -41,16 +108,22 @@ async function load(quiet = false) {
       const result = await api<ActiveDevicesResponse>('admin/security/active-devices')
       if (request === generation) active.value = result
     } else {
-      const query = new URLSearchParams()
-      if (tab.value === 'events') {
-        query.set('hours', String(hours.value))
-        if (category.value) query.set('category', category.value)
-        if (severity.value) query.set('severity', severity.value)
-      }
-      const result = await api<SecurityOverviewResponse>('admin/security/overview' + (query.size ? '?' + query : ''))
+      const wantReveal = revealAll.value ||
+        (tab.value === 'events' ? Object.keys(revealedEvents.value).length > 0 : Object.keys(revealedBans.value).length > 0)
+      const allowReveal = wantReveal ? secretLifetime.guard() : null
+      const result = await api<SecurityOverviewResponse>(buildOverviewPath(wantReveal))
       if (request === generation) {
-        overview.value = result
+        const revealedOk = !wantReveal || Boolean(allowReveal?.())
+        overview.value = revealedOk ? result : stripRawIPs(result)
         now.value = Math.floor(Date.now() / 1000)
+        if (!revealedOk) {
+          revealAll.value = false
+          revealedEvents.value = {}
+          revealedBans.value = {}
+        } else if (!revealAll.value && hasAnyRowRevealed()) {
+          pruneRevealed(result)
+          if (!hasAnyRowRevealed()) scrubOverviewIPs()
+        }
       }
     }
   } catch (e) {
@@ -62,10 +135,152 @@ async function load(quiet = false) {
     }
   }
 }
-watch([tab, hours, category, severity], () => load())
+
+async function toggleRevealAll() {
+  if (tab.value === 'active' || loading.value || busy.value || revealing.value) return
+  if (revealAll.value) {
+    secretLifetime.invalidate()
+    return
+  }
+  const request = ++generation
+  const allowReveal = secretLifetime.guard()
+  fetching = true
+  revealing.value = true
+  try {
+    const result = await api<SecurityOverviewResponse>(buildOverviewPath(true))
+    if (request !== generation) return
+    if (!allowReveal()) {
+      overview.value = stripRawIPs(result)
+      hideAllIPs()
+      return
+    }
+    overview.value = result
+    now.value = Math.floor(Date.now() / 1000)
+    revealedEvents.value = {}
+    revealedBans.value = {}
+    revealAll.value = true
+  } catch (e) {
+    if (request === generation) notify(errorText(e), true)
+  } finally {
+    if (request === generation) {
+      fetching = false
+      revealing.value = false
+    }
+  }
+}
+
+async function toggleRowReveal(kind: 'event' | 'ban', row: SecurityEvent | IPBan) {
+  if (!row.has_full_ip || revealing.value || busy.value) return
+  const currentlyRevealed = kind === 'event' ? isEventRevealed(row as SecurityEvent) : isBanRevealed(row as IPBan)
+  const key = kind + '-' + row.id
+  if (currentlyRevealed) {
+    if (copiedKey.value === key) {
+      copiedKey.value = ''
+      clearTimeout(copyTimer)
+    }
+    if (revealAll.value) {
+      revealAll.value = false
+      if (kind === 'event') {
+        const nextEvents: Record<number, boolean> = {}
+        for (const item of overview.value?.events ?? []) {
+          if (item.has_full_ip && item.ip_raw && item.id !== row.id) nextEvents[item.id] = true
+        }
+        revealedEvents.value = nextEvents
+        revealedBans.value = {}
+      } else {
+        const nextBans: Record<number, boolean> = {}
+        for (const item of activeBans.value) {
+          if (item.has_full_ip && item.ip_raw && item.id !== row.id) nextBans[item.id] = true
+        }
+        revealedEvents.value = {}
+        revealedBans.value = nextBans
+      }
+    } else if (kind === 'event') {
+      const { [row.id]: _removed, ...rest } = revealedEvents.value
+      revealedEvents.value = rest
+    } else {
+      const { [row.id]: _removed, ...rest } = revealedBans.value
+      revealedBans.value = rest
+    }
+    if (!revealAll.value && !hasAnyRowRevealed()) scrubOverviewIPs()
+    return
+  }
+
+  if (row.ip_raw) {
+    if (kind === 'event') revealedEvents.value = { ...revealedEvents.value, [row.id]: true }
+    else revealedBans.value = { ...revealedBans.value, [row.id]: true }
+    return
+  }
+
+  const request = ++generation
+  const allowReveal = secretLifetime.guard()
+  fetching = true
+  revealing.value = true
+  try {
+    const result = await api<SecurityOverviewResponse>(buildOverviewPath(true))
+    if (request !== generation) return
+    if (!allowReveal()) {
+      overview.value = stripRawIPs(result)
+      hideAllIPs()
+      return
+    }
+    overview.value = result
+    now.value = Math.floor(Date.now() / 1000)
+    const found = kind === 'event'
+      ? result.events?.find(item => item.id === row.id)?.ip_raw
+      : result.bans?.find(item => item.id === row.id)?.ip_raw
+    if (found) {
+      if (kind === 'event') revealedEvents.value = { ...revealedEvents.value, [row.id]: true }
+      else revealedBans.value = { ...revealedBans.value, [row.id]: true }
+    } else if (!revealAll.value && !hasAnyRowRevealed()) {
+      scrubOverviewIPs()
+    }
+  } catch (e) {
+    if (request === generation) notify(errorText(e), true)
+  } finally {
+    if (request === generation) {
+      fetching = false
+      revealing.value = false
+    }
+  }
+}
+
+async function copyFullIP(key: string, ip: string) {
+  try {
+    await copyText(ip)
+    copiedKey.value = key
+    clearTimeout(copyTimer)
+    copyTimer = window.setTimeout(() => {
+      if (copiedKey.value === key) copiedKey.value = ''
+    }, 1600)
+    notify('已复制完整 IP')
+  } catch (e) {
+    notify(errorText(e), true)
+  }
+}
+
+watch(tab, next => {
+  if (next === 'active') {
+    secretLifetime.invalidate()
+  } else if (!revealAll.value) {
+    revealedEvents.value = {}
+    revealedBans.value = {}
+    copiedKey.value = ''
+    clearTimeout(copyTimer)
+    scrubOverviewIPs()
+  }
+  load()
+})
+watch([hours, category, severity], () => {
+  if (tab.value === 'events') load()
+})
 onMounted(() => {
   load()
-  clock = window.setInterval(() => { now.value = Math.floor(Date.now() / 1000) }, 1000)
+  clock = window.setInterval(() => {
+    if (!document.hidden && (overview.value?.bans?.some(b => b.expires_at > 0) ?? false)) {
+      now.value = Math.floor(Date.now() / 1000)
+    }
+  }, 15000)
   poll = window.setInterval(() => {
     if (tab.value === 'active' && !document.hidden && !fetching && !busy.value) load(!!active.value)
   }, 30000)
@@ -74,6 +289,7 @@ onBeforeUnmount(() => {
   generation++
   window.clearInterval(clock)
   window.clearInterval(poll)
+  clearTimeout(copyTimer)
 })
 
 const cards = computed(() => {
@@ -103,16 +319,28 @@ function changeTab(event: KeyboardEvent, index: number) {
   tab.value = tabs[next].id
   document.getElementById('security-tab-' + tab.value)?.focus()
 }
-async function memberAction(u: ActiveDeviceUser, operation: 'rotate' | 'disable') {
-  const rotate = operation === 'rotate'
-  const prompt = rotate ? '轮换订阅凭证？旧的标准订阅和 MRS 链接将立即失效。' : '停用账户？该成员将失去节点访问权限。'
+async function memberAction(u: ActiveDeviceUser, operation: 'rotate' | 'rotate_all' | 'disable') {
+  const prompt = {
+    rotate: '轮换订阅链接？旧的标准订阅和 MRS 链接将立即失效，但已建立的代理连接不受影响。',
+    rotate_all:
+      '紧急全量重置凭证？\n\n将同时重置该成员的订阅链接 + VLESS UUID + Hysteria2 / AnyTLS 密码 + 专属 Reality ShortID；约 30 秒内全网节点生效，旧 YAML 文件将彻底失效（仅该成员需更新订阅，不影响其他用户）。',
+    disable: '停用账户？该成员将失去节点访问权限。',
+  }[operation]
   if (!window.confirm('为「' + u.username + '」' + prompt)) return
+  const success = {
+    rotate: '订阅链接已轮换',
+    rotate_all: '已全量重置订阅链接与代理密钥（约 30 秒内全网节点生效）',
+    disable: '成员账户已停用',
+  }[operation]
   await run(async () => {
     if (!u.uid) throw new Error('成员身份不可用，请刷新后重试')
     const path = 'admin/users/' + u.user_id
     try {
-      if (rotate) {
-        await api(path + '/rotate-token', 'POST', { expected_uid: u.uid })
+      if (operation === 'rotate' || operation === 'rotate_all') {
+        await api(path + '/rotate-token', 'POST', {
+          scope: operation === 'rotate_all' ? 'all' : 'both',
+          expected_uid: u.uid,
+        })
       } else {
         const users = await items<User>('users')
         if (!users.some(user => user.id === u.user_id && user.uid === u.uid))
@@ -125,7 +353,7 @@ async function memberAction(u: ActiveDeviceUser, operation: 'rotate' | 'disable'
       throw new Error('成员身份已变化，请核对最新记录')
     }
     await load()
-  }, rotate ? '订阅凭证已轮换' : '成员账户已停用')
+  }, success)
 }
 function addBan() {
   const payload = { ...banForm.value }
@@ -137,7 +365,7 @@ function addBan() {
   }, '已加入黑名单')
 }
 function removeBan(ban: IPBan) {
-  if (!window.confirm('解除「' + (ban.ip_masked || ban.ip_prefix) + '」的封禁？')) return
+  if (!window.confirm('解除「' + banDisplayIP(ban) + '」的封禁？')) return
   return run(async () => {
     const query = ban.version ? '?expected_version=' + encodeURIComponent(ban.version) : ''
     try {
@@ -163,6 +391,20 @@ function eventPath(path: string) {
 
 <template>
   <PageHead title="安全中心" description="查看活跃网段与风险事件，管理成员凭证和 IP 封禁。">
+    <button
+      v-if="tab === 'events' || tab === 'bans'"
+      type="button"
+      class="btn"
+      :class="{ 'ip-reveal-active': revealAll }"
+      :disabled="loading || busy || revealing || !overview"
+      :aria-pressed="revealAll"
+      :title="revealAll ? '点击立即隐藏并清除内存中的完整 IP' : '查看当前列表中的完整 IP（离开页面或切换标签页后自动隐藏）'"
+      @click="toggleRevealAll"
+    >
+      <EyeOff v-if="revealAll" :size="15" />
+      <Eye v-else :size="15" />
+      {{ revealAll ? '隐藏完整 IP' : '显示完整 IP' }}
+    </button>
     <button class="btn" :disabled="loading || busy" @click="load()"><RefreshCw :size="15" />刷新</button>
   </PageHead>
   <div role="tablist" aria-label="安全中心视图" class="glass security-tabs">
@@ -206,7 +448,8 @@ function eventPath(path: string) {
               <td><details v-if="u.sessions?.length"><summary>{{ u.sessions.length }} 个会话</summary>
                 <div class="sessions"><span v-for="(s, i) in u.sessions" :key="i" class="pill neutral mono">{{ s.node_code }} · {{ s.ip_masked }} · {{ s.tag_suffix || '—' }}</span></div>
               </details><span v-else>—</span></td>
-              <td><div class="member-actions"><button class="btn mini" :disabled="busy || !u.uid" @click="memberAction(u, 'rotate')"><KeyRound :size="13" />轮换凭证</button>
+              <td><div class="member-actions"><button class="btn mini" :disabled="busy || !u.uid" title="仅轮换标准与 MRS 订阅链接，不影响当前代理连接" @click="memberAction(u, 'rotate')"><KeyRound :size="13" />轮换凭证</button>
+                <button class="btn mini warn-btn" :disabled="busy || !u.uid" title="同时重置订阅链接与节点代理密钥（UUID / 密码 / Reality ShortID），约 30 秒内踢下泄露配置" @click="memberAction(u, 'rotate_all')"><ShieldAlert :size="13" />全量重置</button>
                 <button class="btn mini danger-text" :disabled="busy || !u.uid" @click="memberAction(u, 'disable')">停用账户</button></div></td>
             </tr></tbody>
           </table></div>
@@ -216,11 +459,45 @@ function eventPath(path: string) {
         <header class="card-head"><h2>风险事件记录</h2><span class="count">{{ overview.events?.length ?? 0 }}</span></header>
         <LoadState :empty="!overview.events?.length" empty-text="所选条件下没有风险事件">
           <div class="table-scroll"><table aria-label="风险事件记录">
-            <thead><tr><th>时间</th><th>事件类别 / 级别</th><th>脱敏 IP</th><th>成员 / 节点</th><th>请求路径 / 详情</th><th>处置</th></tr></thead>
+            <thead><tr><th>时间</th><th>事件类别 / 级别</th><th>来源 IP</th><th>成员 / 节点</th><th>请求路径 / 详情</th><th>处置</th></tr></thead>
             <tbody><tr v-for="e in overview.events" :key="e.id">
               <td class="nowrap">{{ date(e.created_at, true) }}</td>
               <td>{{ categories[e.category] || e.category }}<small><span class="pill" :class="severities[e.severity]?.tone">{{ severities[e.severity]?.label || e.severity }}</span></small></td>
-              <td class="mono">{{ e.ip_masked || '—' }}</td>
+              <td class="ip-cell">
+                <div class="ip-line">
+                  <span
+                    class="mono"
+                    :class="{ 'ip-revealed': isEventRevealed(e) }"
+                    :title="!e.has_full_ip && e.ip_masked ? '历史记录仅保存脱敏 IP，新事件支持查看完整 IP' : undefined"
+                  >{{ isEventRevealed(e) ? e.ip_raw : (e.ip_masked || '—') }}</span>
+                  <button
+                    v-if="e.has_full_ip"
+                    type="button"
+                    class="ip-eye-btn"
+                    :class="{ active: isEventRevealed(e) }"
+                    :disabled="revealing || busy"
+                    :aria-label="isEventRevealed(e) ? '隐藏完整 IP' : '显示完整 IP'"
+                    :title="isEventRevealed(e) ? '隐藏完整 IP' : '显示完整 IP'"
+                    @click="toggleRowReveal('event', e)"
+                  >
+                    <EyeOff v-if="isEventRevealed(e)" :size="13" />
+                    <Eye v-else :size="13" />
+                  </button>
+                  <button
+                    v-if="isEventRevealed(e) && e.ip_raw"
+                    type="button"
+                    class="ip-eye-btn"
+                    :class="{ copied: copiedKey === 'event-' + e.id }"
+                    :aria-label="copiedKey === 'event-' + e.id ? '已复制完整 IP' : '复制完整 IP'"
+                    :title="copiedKey === 'event-' + e.id ? '已复制' : '复制完整 IP'"
+                    @click="copyFullIP('event-' + e.id, e.ip_raw)"
+                  >
+                    <Check v-if="copiedKey === 'event-' + e.id" :size="13" />
+                    <Copy v-else :size="13" />
+                  </button>
+                </div>
+                <small v-if="isEventRevealed(e) && e.ip_prefix && e.ip_prefix !== e.ip_raw" class="mono">{{ e.ip_prefix }}</small>
+              </td>
               <td><div class="badges"><span v-if="e.username || e.user_id" class="pill violet">{{ e.username || '成员 #' + e.user_id }}</span>
                 <span v-if="e.node_code || e.node_id" class="pill blue">{{ e.node_code || '节点 #' + e.node_id }}</span>
                 <span v-if="!e.username && !e.user_id && !e.node_code && !e.node_id">—</span></div></td>
@@ -234,9 +511,43 @@ function eventPath(path: string) {
         <header class="card-head"><h2>生效中的封禁</h2><span class="count">{{ activeBans.length }}</span></header>
         <LoadState :empty="!activeBans.length" empty-text="当前没有生效中的 IP 封禁">
           <div class="table-scroll"><table aria-label="生效中的封禁">
-            <thead><tr><th>脱敏 IP / 网段</th><th>来源</th><th>封禁原因</th><th>命中次数</th><th>剩余时长</th><th>操作</th></tr></thead>
+            <thead><tr><th>IP / 网段</th><th>来源</th><th>封禁原因</th><th>命中次数</th><th>剩余时长</th><th>操作</th></tr></thead>
             <tbody><tr v-for="b in activeBans" :key="b.id">
-              <td class="mono">{{ b.ip_masked || b.ip_prefix }}<small v-if="b.ip_prefix && b.ip_prefix !== b.ip_masked">{{ b.ip_prefix }}</small></td>
+              <td class="ip-cell">
+                <div class="ip-line">
+                  <span
+                    class="mono"
+                    :class="{ 'ip-revealed': isBanRevealed(b) }"
+                    :title="!b.has_full_ip ? '历史记录仅保存脱敏 IP，新事件支持查看完整 IP' : undefined"
+                  >{{ banDisplayIP(b) }}</span>
+                  <button
+                    v-if="b.has_full_ip"
+                    type="button"
+                    class="ip-eye-btn"
+                    :class="{ active: isBanRevealed(b) }"
+                    :disabled="revealing || busy"
+                    :aria-label="isBanRevealed(b) ? '隐藏完整 IP' : '显示完整 IP'"
+                    :title="isBanRevealed(b) ? '隐藏完整 IP' : '显示完整 IP'"
+                    @click="toggleRowReveal('ban', b)"
+                  >
+                    <EyeOff v-if="isBanRevealed(b)" :size="13" />
+                    <Eye v-else :size="13" />
+                  </button>
+                  <button
+                    v-if="isBanRevealed(b) && b.ip_raw"
+                    type="button"
+                    class="ip-eye-btn"
+                    :class="{ copied: copiedKey === 'ban-' + b.id }"
+                    :aria-label="copiedKey === 'ban-' + b.id ? '已复制完整 IP' : '复制完整 IP'"
+                    :title="copiedKey === 'ban-' + b.id ? '已复制' : '复制完整 IP'"
+                    @click="copyFullIP('ban-' + b.id, b.ip_raw)"
+                  >
+                    <Check v-if="copiedKey === 'ban-' + b.id" :size="13" />
+                    <Copy v-else :size="13" />
+                  </button>
+                </div>
+                <small v-if="b.ip_prefix && b.ip_prefix !== banDisplayIP(b)" class="mono">{{ b.ip_prefix }}</small>
+              </td>
               <td><span class="pill" :class="b.source === 'auto' ? 'amber' : 'violet'">{{ b.source === 'auto' ? '自动封禁' : '手动拉黑' }}</span></td>
               <td class="event-detail">{{ b.reason || '—' }}</td><td>{{ b.hit_count }}</td><td class="nowrap" :title="b.expires_at ? date(b.expires_at, true) : ''">{{ remaining(b.expires_at) }}</td>
               <td><button class="btn mini" :disabled="busy" @click="removeBan(b)">解除封禁</button></td>
@@ -262,7 +573,54 @@ function eventPath(path: string) {
 .security-panel .card-head { flex-wrap: wrap; gap: 8px; }
 .card-head .muted { font-size: 12px; }
 td small { display: block; color: var(--muted); margin-top: 4px; }
+.btn.ip-reveal-active {
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+}
+.btn.ip-reveal-active:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-bg) 82%, var(--accent) 18%);
+}
+.ip-cell { white-space: nowrap; }
+.ip-line { display: inline-flex; align-items: center; gap: 5px; }
+.ip-revealed { color: var(--ink); font-weight: 560; }
+.ip-eye-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.ip-eye-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.ip-eye-btn.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+.ip-eye-btn.copied {
+  background: var(--green-bg);
+  color: var(--green);
+}
 .sessions, .member-actions { display: flex; align-items: flex-start; gap: 6px; }
+.member-actions { align-items: center; }
+.btn.warn-btn {
+  color: var(--amber);
+  background: var(--amber-bg);
+  border-color: color-mix(in srgb, var(--amber) 32%, var(--line));
+}
+.btn.warn-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--amber-bg) 80%, var(--amber) 20%);
+}
 .sessions { flex-direction: column; margin-top: 8px; }
 summary { cursor: pointer; color: var(--accent); white-space: nowrap; }
 .event-detail { min-width: 10rem; max-width: 28rem; overflow-wrap: anywhere; }

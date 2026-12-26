@@ -495,3 +495,261 @@ func TestMRSSecurityHardeningURLsRedactionAndHosts(t *testing.T) {
 		t.Fatalf("unrelated hosts entry should remain: %v", doc.Hosts)
 	}
 }
+
+func TestProxyGroupURLAllowsPrivateButBlocksLoopbackAndMetadata(t *testing.T) {
+	d := fixture(t)
+	for _, goodURL := range []string{
+		"http://10.126.126.1/generate_204",
+		"http://192.168.1.1:8080/health",
+		"https://172.16.0.5/ping",
+		"http://[fd00::1]/ok",
+	} {
+		cfg := service.DefaultGlobalMRSConfig()
+		cfg.ProxyGroups = append(cfg.ProxyGroups, service.MRSProxyGroup{
+			Name: "PrivateMesh", Type: "url-test", URL: goodURL, Interval: 300, Enabled: true, Proxies: []string{"DIRECT"},
+		})
+		if _, err := service.RenderMRSPreview(t.Context(), d, service.MRSPreviewRequest{GlobalConfig: &cfg}); err != nil {
+			t.Fatalf("expected private probe url %q to be allowed for proxy group, got: %v", goodURL, err)
+		}
+	}
+	for _, badURL := range []string{
+		"http://127.0.0.1/health",
+		"http://[::1]/health",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://localhost:8080/",
+		"http://metadata.google.internal/",
+	} {
+		cfg := service.DefaultGlobalMRSConfig()
+		cfg.ProxyGroups = append(cfg.ProxyGroups, service.MRSProxyGroup{
+			Name: "PrivateMesh", Type: "url-test", URL: badURL, Interval: 300, Enabled: true, Proxies: []string{"DIRECT"},
+		})
+		if _, err := service.RenderMRSPreview(t.Context(), d, service.MRSPreviewRequest{GlobalConfig: &cfg}); err == nil {
+			t.Fatalf("expected loopback/link-local/metadata probe url %q to be rejected", badURL)
+		}
+	}
+	// Providers must still reject private IP targets.
+	cfg := service.DefaultGlobalMRSConfig()
+	cfg.ProxyProviders = []service.MRSProxyProvider{
+		{Name: "lan-sub", URL: "https://10.0.0.2/sub.yaml", Enabled: true},
+	}
+	if _, err := service.RenderMRSPreview(t.Context(), d, service.MRSPreviewRequest{GlobalConfig: &cfg}); err == nil {
+		t.Fatal("expected proxy provider private IP URL to remain rejected")
+	}
+}
+
+func TestDNSPolicySpecificityKeyOrdering(t *testing.T) {
+	d := fixture(t)
+	extractPolicyKeys := func(t *testing.T, rawYAML string, field string) []string {
+		t.Helper()
+		var root yaml.Node
+		if err := yaml.Unmarshal([]byte(rawYAML), &root); err != nil {
+			t.Fatalf("unmarshal YAML AST: %v", err)
+		}
+		findKey := func(m *yaml.Node, key string) *yaml.Node {
+			for i := 0; i+1 < len(m.Content); i += 2 {
+				if m.Content[i].Value == key {
+					return m.Content[i+1]
+				}
+			}
+			return nil
+		}
+		dnsNode := findKey(root.Content[0], "dns")
+		if dnsNode == nil {
+			t.Fatal("missing dns mapping")
+		}
+		policyNode := findKey(dnsNode, field)
+		if policyNode == nil || policyNode.Kind != yaml.MappingNode {
+			t.Fatalf("missing dns.%s mapping", field)
+		}
+		keys := make([]string, 0, len(policyNode.Content)/2)
+		for i := 0; i+1 < len(policyNode.Content); i += 2 {
+			keys = append(keys, policyNode.Content[i].Value)
+		}
+		return keys
+	}
+	assertOrder := func(t *testing.T, label string, keys []string, want ...string) {
+		t.Helper()
+		pos := func(target string) int {
+			for i, k := range keys {
+				if k == target {
+					return i
+				}
+			}
+			t.Fatalf("%s: key %q missing from %v", label, target, keys)
+			return -1
+		}
+		for i := 0; i+1 < len(want); i++ {
+			if pos(want[i]) >= pos(want[i+1]) {
+				t.Fatalf("%s: expected %q before %q in %v", label, want[i], want[i+1], keys)
+			}
+		}
+	}
+
+	// Intentionally supply keys in reverse specificity order (broadest first, exact host last).
+	policies := []service.MRSDnsPolicy{
+		{Key: "geosite:cn", Servers: []string{"https://223.5.5.5/dns-query"}},
+		{Key: "+.example.org", Servers: []string{"https://1.1.1.1/dns-query"}},
+		{Key: "+.sub.example.org", Servers: []string{"https://8.8.8.8/dns-query"}},
+		{Key: "*.sub.example.org", Servers: []string{"https://8.8.8.8/dns-query"}},
+		{Key: "sub.example.com", Servers: []string{"https://223.5.5.5/dns-query"}},
+		{Key: "example.com", Servers: []string{"https://223.5.5.5/dns-query"}},
+	}
+
+	// 1. MRS preview
+	mrsCfg := service.DefaultGlobalMRSConfig()
+	mrsCfg.DNS.NameserverPolicy = policies
+	mrsPrev, err := service.RenderMRSPreview(t.Context(), d, service.MRSPreviewRequest{GlobalConfig: &mrsCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOrder(t, "MRS",
+		extractPolicyKeys(t, mrsPrev.YAML, "nameserver-policy"),
+		"example.com", "sub.example.com", "*.sub.example.org", "+.sub.example.org", "+.example.org", "geosite:cn",
+	)
+
+	// 2. Structured standard subscription preview
+	subCfg := service.DefaultGlobalSubConfig()
+	subCfg.DNS.NameserverPolicy = policies
+	subPrev, err := service.RenderSubPreview(t.Context(), d, service.MRSPreviewRequest{GlobalConfig: &subCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOrder(t, "SubPreview",
+		extractPolicyKeys(t, subPrev.YAML, "nameserver-policy"),
+		"example.com", "sub.example.com", "*.sub.example.org", "+.sub.example.org", "+.example.org", "geosite:cn",
+	)
+
+	// 3. Legacy Clash template subscription (including proxy-server-nameserver-policy)
+	legacyTpl := `
+mixed-port: 7890
+mode: rule
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  nameserver:
+    - https://1.1.1.1/dns-query
+  nameserver-policy:
+    'geosite:cn':
+      - https://223.5.5.5/dns-query
+    '+.example.org':
+      - https://1.1.1.1/dns-query
+    'sub.example.com':
+      - https://223.5.5.5/dns-query
+  proxy-server-nameserver-policy:
+    'geosite:cn':
+      - https://223.5.5.5/dns-query
+    '+.example.org':
+      - https://1.1.1.1/dns-query
+    'sub.example.com':
+      - https://223.5.5.5/dns-query
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: [__ALL_PROXIES__]
+rules:
+  - MATCH,Proxy
+`
+	execSQL(t, d, "INSERT OR REPLACE INTO system_settings(key,value) VALUES('clash_template_yaml',?)", legacyTpl)
+	legacySub, err := service.SubscriptionFor(t.Context(), d, "sub1", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOrder(t, "LegacyTemplate nameserver-policy",
+		extractPolicyKeys(t, string(legacySub.YAML), "nameserver-policy"),
+		"sub.example.com", "+.example.org", "geosite:cn",
+	)
+	assertOrder(t, "LegacyTemplate proxy-server-nameserver-policy",
+		extractPolicyKeys(t, string(legacySub.YAML), "proxy-server-nameserver-policy"),
+		"sub.example.com", "+.example.org", "geosite:cn",
+	)
+}
+
+func TestMihomoYAMLHumanReadableLayout(t *testing.T) {
+	d := fixture(t)
+	cfg := service.DefaultGlobalMRSConfig()
+	cfg.CustomProxies = []service.MRSCustomProxy{
+		{Name: "直连", Enabled: true, YAML: "name: 直连\ntype: direct\nudp: true"},
+		{Name: "🇭🇰 香港直连-1", Enabled: true, YAML: "name: 🇭🇰 香港直连-1\ntype: direct\nudp: true"},
+	}
+	res, err := service.RenderMRSPreview(t.Context(), d, service.MRSPreviewRequest{GlobalConfig: &cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(res.YAML), &root); err != nil {
+		t.Fatalf("rendered YAML failed to parse: %v\n%s", err, res.YAML)
+	}
+	m := root.Content[0]
+	topKeys := make([]string, 0, len(m.Content)/2)
+	findKey := func(node *yaml.Node, key string) *yaml.Node {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if node.Content[i].Value == key {
+				return node.Content[i+1]
+			}
+		}
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		topKeys = append(topKeys, m.Content[i].Value)
+	}
+	posOf := func(keys []string, target string) int {
+		for i, k := range keys {
+			if k == target {
+				return i
+			}
+		}
+		t.Fatalf("key %q not found in %v", target, keys)
+		return -1
+	}
+	// Verify clean Mihomo top-level section ordering.
+	wantOrder := []string{
+		"proxy-providers", "proxies", "mixed-port", "geox-url", "ntp",
+		"profile", "sniffer", "dns", "proxy-groups", "rules", "rule-providers",
+	}
+	for i := 0; i+1 < len(wantOrder); i++ {
+		if posOf(topKeys, wantOrder[i]) >= posOf(topKeys, wantOrder[i+1]) {
+			t.Fatalf("expected %q before %q in top-level keys: %v", wantOrder[i], wantOrder[i+1], topKeys)
+		}
+	}
+	// Verify 2-space indentation (not 4-space).
+	if !strings.Contains(res.YAML, "\n  enable: true\n") {
+		t.Fatalf("expected 2-space indentation in dns/ntp/profile blocks:\n%s", res.YAML[:min(len(res.YAML), 800)])
+	}
+	// Verify DNS internal ordering: enable -> ipv6 -> listen -> enhanced-mode -> fake-ip-filter -> default-nameserver -> nameserver.
+	dnsNode := findKey(m, "dns")
+	dnsKeys := make([]string, 0, len(dnsNode.Content)/2)
+	for i := 0; i+1 < len(dnsNode.Content); i += 2 {
+		dnsKeys = append(dnsKeys, dnsNode.Content[i].Value)
+	}
+	wantDNS := []string{"enable", "ipv6", "listen", "enhanced-mode", "fake-ip-filter", "default-nameserver", "nameserver"}
+	for i := 0; i+1 < len(wantDNS); i++ {
+		if posOf(dnsKeys, wantDNS[i]) >= posOf(dnsKeys, wantDNS[i+1]) {
+			t.Fatalf("expected dns.%s before dns.%s in %v", wantDNS[i], wantDNS[i+1], dnsKeys)
+		}
+	}
+	// Verify proxy and proxy-group keys start with name, type.
+	proxiesNode := findKey(m, "proxies")
+	if p0 := proxiesNode.Content[0]; p0.Content[0].Value != "name" || p0.Content[2].Value != "type" {
+		t.Fatalf("expected proxy keys to start with name, type; got %s, %s", p0.Content[0].Value, p0.Content[2].Value)
+	}
+	groupsNode := findKey(m, "proxy-groups")
+	if g0 := groupsNode.Content[0]; g0.Content[0].Value != "name" || g0.Content[2].Value != "type" {
+		t.Fatalf("expected proxy-group keys to start with name, type; got %s, %s", g0.Content[0].Value, g0.Content[2].Value)
+	}
+	// Verify blank line separates consecutive proxy-groups.
+	if !strings.Contains(res.YAML, "\n\n  - name: ") {
+		t.Fatalf("expected blank line separating proxy-groups")
+	}
+	// Verify empty hosts mapping is omitted.
+	if strings.Contains(res.YAML, "\nhosts: {}\n") {
+		t.Fatalf("expected empty hosts mapping to be omitted")
+	}
+	// Verify raw UTF-8 emoji/flags are preserved (not escaped as \U0001XXXX).
+	if !strings.Contains(res.YAML, "🇭🇰 香港直连-1") || strings.Contains(res.YAML, `\U0001`) {
+		t.Fatalf("expected raw UTF-8 emoji without \\U0001 escapes:\n%s", res.YAML[:min(len(res.YAML), 800)])
+	}
+	// Verify round-trip ParseMRSYAML still succeeds cleanly.
+	if _, _, err := service.ParseMRSYAML(res.YAML); err != nil {
+		t.Fatalf("ParseMRSYAML round-trip failed: %v", err)
+	}
+}

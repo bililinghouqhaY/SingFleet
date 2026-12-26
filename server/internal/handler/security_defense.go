@@ -28,7 +28,8 @@ func (a *API) securityOverview(_ http.ResponseWriter, r *http.Request) (any, err
 		return nil, err
 	}
 	q := r.URL.Query()
-	out, err := service.QuerySecurityOverview(r.Context(), a.db, hours, q.Get("category"), q.Get("severity"))
+	revealIP := q.Get("reveal_ip") == "1" || q.Get("reveal_ip") == "true"
+	out, err := service.QuerySecurityOverviewWithReveal(r.Context(), a.db, hours, q.Get("category"), q.Get("severity"), revealIP)
 	if errors.Is(err, service.ErrSecurityInput) {
 		return nil, bad("invalid category or severity")
 	}
@@ -36,7 +37,9 @@ func (a *API) securityOverview(_ http.ResponseWriter, r *http.Request) (any, err
 }
 
 func (a *API) listSecurityBans(_ http.ResponseWriter, r *http.Request) (any, error) {
-	return service.ListSecurityBans(r.Context(), a.db)
+	q := r.URL.Query()
+	revealIP := q.Get("reveal_ip") == "1" || q.Get("reveal_ip") == "true"
+	return service.ListSecurityBansWithReveal(r.Context(), a.db, revealIP)
 }
 
 func (a *API) createSecurityBan(_ http.ResponseWriter, r *http.Request) (any, error) {

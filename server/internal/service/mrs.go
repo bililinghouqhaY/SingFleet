@@ -12,7 +12,6 @@ import (
 	"strings"
 	"unicode"
 
-	"gopkg.in/yaml.v3"
 	"singplane/server/internal/db"
 )
 
@@ -128,17 +127,7 @@ func (o UserMRSOverride) checkLimits() error {
 		RuleProviders: o.ExtraRuleProviders, CustomProxies: o.CustomProxies}).checkLimits()
 }
 
-func effectiveMRS(c MRSConfig, o UserMRSOverride, mode string) (MRSConfig, error) {
-	switch mode {
-	case "custom":
-		if o.CustomConfig == nil {
-			return c, errors.New("custom mode requires custom_config")
-		}
-		return *o.CustomConfig, o.CustomConfig.checkLimits()
-	case "inherit", "":
-	default:
-		return c, errors.New("invalid MRS mode")
-	}
+func applyMRSOverride(c MRSConfig, o UserMRSOverride) (MRSConfig, error) {
 	if err := c.checkLimits(); err != nil {
 		return c, err
 	}
@@ -174,7 +163,7 @@ func effectiveMRS(c MRSConfig, o UserMRSOverride, mode string) (MRSConfig, error
 	c.DNS.Hosts = mergedByName(c.DNS.Hosts, o.ExtraHosts, func(p MRSHostEntry) string { return p.Domain })
 	c.DNS.NameserverPolicy = mergedByName(c.DNS.NameserverPolicy, o.ExtraNameserverPolicy, func(p MRSDnsPolicy) string { return p.Key })
 	c.DNS.FakeIPFilter = mergedByName(o.ExtraFakeIPFilter, c.DNS.FakeIPFilter, func(s string) string { return s })
-	// A member's exceptions must be evaluated before inherited broad rules and MATCH.
+	// A member's or layer's exceptions must be evaluated before inherited broad rules and MATCH.
 	merged := []MRSRuleItem{}
 	fallback := []MRSRuleItem{}
 	seen := map[string]bool{}
@@ -198,6 +187,31 @@ func effectiveMRS(c MRSConfig, o UserMRSOverride, mode string) (MRSConfig, error
 	return c, c.checkLimits()
 }
 
+func effectiveMRSWithLayers(c MRSConfig, layers []MRSLayer, o UserMRSOverride, mode string) (MRSConfig, error) {
+	switch mode {
+	case "custom":
+		if o.CustomConfig == nil {
+			return c, errors.New("custom mode requires custom_config")
+		}
+		return *o.CustomConfig, o.CustomConfig.checkLimits()
+	case "inherit", "":
+	default:
+		return c, errors.New("invalid MRS mode")
+	}
+	var err error
+	for _, layer := range layers {
+		c, err = applyMRSOverride(c, layer.Override)
+		if err != nil {
+			return c, err
+		}
+	}
+	return applyMRSOverride(c, o)
+}
+
+func effectiveMRS(c MRSConfig, o UserMRSOverride, mode string) (MRSConfig, error) {
+	return effectiveMRSWithLayers(c, nil, o, mode)
+}
+
 type MRSPreviewRequest struct {
 	PanelDomain     *string          `json:"panel_domain"`
 	PanelProxyGroup *string          `json:"panel_proxy_group"`
@@ -206,6 +220,8 @@ type MRSPreviewRequest struct {
 	ExpectedUID     string           `json:"expected_uid"`
 	GlobalConfig    *MRSConfig       `json:"global_config"`
 	UserOverride    *UserMRSOverride `json:"user_override"`
+	LayerOverride   *UserMRSOverride `json:"layer_override"`
+	LayerIDs        *[]int64         `json:"layer_ids"`
 	Mode            string           `json:"mode"`
 	NodePrefix      *string          `json:"node_prefix"`
 	RedactToken     *bool            `json:"redact_token"`
@@ -223,9 +239,10 @@ type MRSStats struct {
 	RuleProviders int `json:"rule_providers"`
 }
 type MRSPreview struct {
-	YAML     string   `json:"yaml"`
-	Warnings []string `json:"warnings"`
-	Stats    MRSStats `json:"stats"`
+	YAML       string            `json:"yaml"`
+	Warnings   []string          `json:"warnings"`
+	Stats      MRSStats          `json:"stats"`
+	Validation *MihomoValidation `json:"validation,omitempty"`
 }
 type mrsMember struct {
 	ID, Upload, Download, Limit, Expiry    int64
@@ -293,6 +310,7 @@ type mrsSnapshot struct {
 	settings      map[string]string
 	endpointNames []string
 	member        mrsMember
+	layers        []MRSLayer
 }
 
 func loadMRSSnapshot(ctx context.Context, q db.Querier, u mrsMember, req MRSPreviewRequest) (mrsSnapshot, error) {
@@ -304,6 +322,21 @@ func loadMRSSnapshot(ctx context.Context, q db.Querier, u mrsMember, req MRSPrev
 	for key, value := range req.PanelOverrides() {
 		if value != nil {
 			settings[key] = *value
+		}
+	}
+	if req.LayerOverride != nil {
+		o := *req.LayerOverride
+		o.CustomConfig = nil
+		o.Normalize()
+		snap.layers = []MRSLayer{{Enabled: true, Override: o}}
+	} else if u.ID != 0 {
+		if req.LayerIDs != nil {
+			snap.layers, err = LoadMRSLayersByIDs(ctx, q, "mrs", *req.LayerIDs)
+		} else {
+			snap.layers, err = LoadUserActiveMRSLayers(ctx, q, "mrs", u.ID)
+		}
+		if err != nil {
+			return snap, err
 		}
 	}
 	if u.ID != 0 && settings["panel_domain"] != "" {
@@ -341,7 +374,7 @@ func (snap mrsSnapshot) render(req MRSPreviewRequest, redact bool) (MRSPreview, 
 	if req.Mode != "" {
 		mode = req.Mode
 	}
-	c, err := effectiveMRS(global, o, mode)
+	c, err := effectiveMRSWithLayers(global, snap.layers, o, mode)
 	if err != nil {
 		return result, err
 	}
@@ -383,7 +416,7 @@ func (snap mrsSnapshot) render(req MRSPreviewRequest, redact bool) (MRSPreview, 
 	if err = injectPanelRoute(doc, settings, names, provider); err != nil {
 		return result, err
 	}
-	data, err := yaml.Marshal(doc)
+	data, err := marshalMihomoYAML(doc)
 	if err != nil {
 		return result, err
 	}
@@ -424,7 +457,26 @@ func RenderMRSPreview(ctx context.Context, d *sql.DB, req MRSPreviewRequest) (MR
 	if err := tx.Commit(); err != nil {
 		return MRSPreview{}, err
 	}
-	return snap.render(req, req.RedactToken == nil || *req.RedactToken)
+	preview, err := snap.render(req, req.RedactToken == nil || *req.RedactToken)
+	if err != nil {
+		return MRSPreview{}, err
+	}
+	if MihomoValidationEnabled() {
+		checkSnap := snap
+		if checkSnap.member.SubToken == "" {
+			checkSnap.member.SubToken = strings.Repeat("x", 43)
+		}
+		if checkDoc, checkErr := checkSnap.render(req, false); checkErr == nil {
+			preview.Validation = CheckMihomoYAMLForPreview(ctx, checkDoc.YAML)
+		} else {
+			preview.Validation = &MihomoValidation{
+				Enabled: true,
+				OK:      false,
+				Error:   sanitizeMihomoError(checkErr.Error(), ""),
+			}
+		}
+	}
+	return preview, nil
 }
 
 // Validate publication against the settings and member state of the write transaction.
@@ -440,8 +492,14 @@ func ValidateMRSPublication(ctx context.Context, tx *sql.Tx, req MRSPreviewReque
 		// Use the encoded length of a generated subscription token for the global draft.
 		snap.member.SubToken = strings.Repeat("x", 43)
 	}
-	_, err = snap.render(req, false)
-	return err
+	doc, err := snap.render(req, false)
+	if err != nil {
+		return err
+	}
+	if _, err := ValidateMihomoYAML(ctx, doc.YAML); err != nil {
+		return err
+	}
+	return nil
 }
 
 func MRSFor(ctx context.Context, d *sql.DB, token string, now int64) (Subscription, error) {

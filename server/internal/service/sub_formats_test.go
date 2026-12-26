@@ -123,6 +123,7 @@ func TestSubFormatPayloads(t *testing.T) {
 			Tag, Type, UUID, Password, Flow string
 			Outbounds                       []string
 			Up                              int `json:"up_mbps"`
+			Down                            int `json:"down_mbps"`
 			TLS                             struct {
 				Reality struct {
 					PublicKey string `json:"public_key"`
@@ -136,7 +137,7 @@ func TestSubFormatPayloads(t *testing.T) {
 	}
 	out := profile.Outbounds
 	if len(out) != 5 || !reflect.DeepEqual(out[0].Outbounds, []string{"auto", "香港 / #1", "Japan relay", "direct"}) ||
-		!reflect.DeepEqual(out[1].Outbounds, []string{"香港 / #1", "Japan relay"}) || out[2].Up != 20 ||
+		!reflect.DeepEqual(out[1].Outbounds, []string{"香港 / #1", "Japan relay"}) || out[2].Up != 20 || out[2].Down != 80 ||
 		out[2].Password != hy.User.Username() || !reflect.DeepEqual(out[2].TLS.ALPN, []string{"h3"}) ||
 		out[3].UUID != v.User.Username() || out[3].TLS.Reality.PublicKey != "public" || out[4].Tag != "direct" {
 		t.Fatalf("unexpected sing-box profile: %s", singbox.Body)
@@ -153,6 +154,59 @@ func TestSubFormatPayloads(t *testing.T) {
 	if len(get("uri").Body) != 0 || !json.Valid(get("singbox").Body) {
 		t.Fatal("empty tier after relay disabled")
 	}
+}
+
+func TestHysteria2SubscriptionOmitsUnsetOptions(t *testing.T) {
+	d := fixture(t)
+	addHy2(t, d)
+	execSQL(t, d, "UPDATE endpoints SET hy2_obfs='',hy2_obfs_password='',hy2_up_mbps=0,hy2_down_mbps=0 WHERE id=2")
+	get := func(format string) []byte {
+		t.Helper()
+		result, err := service.SubscriptionFormatted(context.Background(), d, "sub1", format, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Body
+	}
+	checkProfile := func(entries []map[string]any, omitted ...string) {
+		t.Helper()
+		for _, entry := range entries {
+			if entry["type"] != "hysteria2" {
+				continue
+			}
+			for _, key := range omitted {
+				if _, ok := entry[key]; ok {
+					t.Errorf("Hysteria2 profile contains unset option %q", key)
+				}
+			}
+			return
+		}
+		t.Fatal("Hysteria2 endpoint missing from rendered profile")
+	}
+	var singbox struct{ Outbounds []map[string]any }
+	if err := json.Unmarshal(get("singbox"), &singbox); err != nil {
+		t.Fatal(err)
+	}
+	checkProfile(singbox.Outbounds, "up_mbps", "down_mbps", "obfs")
+	var mihomo struct{ Proxies []map[string]any }
+	if err := yaml.Unmarshal(get("mihomo"), &mihomo); err != nil {
+		t.Fatal(err)
+	}
+	checkProfile(mihomo.Proxies, "up", "down", "obfs", "obfs-password")
+	for _, line := range strings.Split(string(get("uri")), "\n") {
+		if !strings.HasPrefix(line, "hysteria2://") {
+			continue
+		}
+		u, err := url.Parse(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Query().Has("obfs") || u.Query().Has("obfs-password") {
+			t.Error("Hysteria2 URI contains unset obfuscation")
+		}
+		return
+	}
+	t.Fatal("Hysteria2 endpoint missing from URI subscription")
 }
 
 func TestSubFormatAccess(t *testing.T) {

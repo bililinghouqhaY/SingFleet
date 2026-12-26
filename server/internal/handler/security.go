@@ -207,6 +207,7 @@ func (a *API) ipBanFilter(next http.Handler) http.Handler {
 func (a *API) rateLimits(next http.Handler) http.Handler {
 	admin, member, sub := newLimiter(20, 10), newLimiter(20, 10), newLimiter(60, 20)
 	adminIP, memberIP, agentSync := newLimiter(60, 25), newLimiter(60, 25), newLimiter(240, 60)
+	portalLimiter, portalRotate := newLimiter(60, 20), newLimiter(6, 6)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var l, ipLimiter *limiter
 		ipKey := rateLimitIP(r)
@@ -216,6 +217,10 @@ func (a *API) rateLimits(next http.Handler) http.Handler {
 			l, ipLimiter = admin, adminIP
 		case strings.HasPrefix(p, "/api/v1/user-auth/"):
 			l, ipLimiter = member, memberIP
+		case p == "/api/v1/portal/rotate-token":
+			l, ipLimiter = portalRotate, portalLimiter
+		case strings.HasPrefix(p, "/api/v1/portal/"):
+			l = portalLimiter
 		case strings.HasPrefix(p, "/sub/"), strings.HasPrefix(p, "/mrs/"), p == "/" && r.URL.Query().Has("token"):
 			l = sub
 		case p == "/api/v1/agent/sync":

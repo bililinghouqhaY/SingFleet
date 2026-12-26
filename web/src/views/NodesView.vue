@@ -149,8 +149,12 @@ const installCommand = computed(() => wrapCurlBootstrap(install.value?.command |
 const withRealm = ref(false)
 const upgrade = ref<PhysicalNode | null>(null)
 const version = ref('')
-const agentUpgradeOpen = ref(false)
-const agentUpgradeNode = ref<PhysicalNode | null>(null)
+// Undefined closes the dialog; null selects the whole fleet.
+const agentUpgradeNode = ref<PhysicalNode | null>()
+const agentUpgradeOpen = computed(() => agentUpgradeNode.value !== undefined)
+const agentFleetArches = computed(() => [
+  ...new Set(data.value.filter(n => n.status === 'active').map(n => n.arch || 'amd64')),
+])
 const bareVersion = (v?: string) => (v || '').replace(/^v/, '')
 function pending(n: PhysicalNode) {
   const live = bareVersion(n.core_version)
@@ -164,7 +168,9 @@ function agentPending(n: PhysicalNode) {
 }
 function openAgentUpgrade(n: PhysicalNode | null = null) {
   agentUpgradeNode.value = n
-  agentUpgradeOpen.value = true
+}
+function closeAgentUpgrade() {
+  agentUpgradeNode.value = undefined
 }
 const probeBadges: { key: ProbeService; label: string }[] = [
   { key: 'openai', label: 'AI' },
@@ -190,7 +196,7 @@ let refreshTimer: number
 onMounted(() => {
   refreshTimer = window.setInterval(() => {
     if (document.visibilityState === 'visible' && draggingId.value === null && !loading.value && !busy.value &&
-        !open.value && !upgrade.value && !install.value && !forceRetireNode.value) void load()
+        !open.value && !upgrade.value && !install.value && !forceRetireNode.value && !agentUpgradeOpen.value) void load()
   }, 15000)
 })
 onUnmounted(() => window.clearInterval(refreshTimer))
@@ -424,7 +430,7 @@ function cancelRetire(n: PhysicalNode) {
 </script>
 <template>
   <PageHead title="物理节点" description="监测物理服务器、代理核心与 VPS 账单配额。">
-    <button class="btn" :disabled="busy || !data.length" @click="openAgentUpgrade(null)">
+    <button type="button" class="btn" :disabled="busy || !data.length" @click="openAgentUpgrade(null)">
       <ArrowUpCircle :size="16" />全量升级 Agent
     </button>
     <button class="btn primary" @click="edit()"><Plus :size="17" />添加节点</button>
@@ -573,7 +579,7 @@ function cancelRetire(n: PhysicalNode) {
             <button class="btn mini" :disabled="busy" @click="openUpgrade(n)">
               <ArrowUpCircle :size="15" />核心升级
             </button>
-            <button class="btn mini" :disabled="busy" @click="openAgentUpgrade(n)">
+            <button type="button" class="btn mini" :disabled="busy" @click="openAgentUpgrade(n)">
               <ArrowUpCircle :size="15" />Agent 升级
             </button>
             <button class="btn mini" :disabled="busy" @click="probeNode(n)">
@@ -795,10 +801,13 @@ function cancelRetire(n: PhysicalNode) {
     </form>
   </Modal>
   <AgentUpgradeModal
-    :open="agentUpgradeOpen"
+    v-if="agentUpgradeNode !== undefined"
+    :key="agentUpgradeNode?.id ?? 'fleet'"
     :node="agentUpgradeNode"
+    :global-target-version="globalAgentVersion"
+    :fleet-arches="agentFleetArches"
     :busy="busy"
-    @close="agentUpgradeOpen = false"
+    @close="closeAgentUpgrade"
     @done="load"
   />
 </template>

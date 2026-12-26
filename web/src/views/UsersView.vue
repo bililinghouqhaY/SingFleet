@@ -11,6 +11,7 @@ import {
   UserRound,
   UsersRound,
   SlidersHorizontal,
+  ShieldAlert,
 } from 'lucide-vue-next'
 import { api, ApiError, items, useResource, useAction, copyText } from '../lib/api'
 import { size, GiB, percent, tiers, statuses, date, dateInput, timestamp } from '../lib/display'
@@ -211,24 +212,32 @@ async function toggleMenu(user: User, event: MouseEvent) {
   menu.value.querySelector('button')?.focus({ preventScroll: true })
 }
 onBeforeUnmount(closeMenu)
-function action(u: User, op: 'delete' | 'rotate-token' | 'reset-traffic') {
+function action(u: User, op: 'delete' | 'rotate-token' | 'rotate-all' | 'reset-traffic') {
   trigger?.focus({ preventScroll: true })
   closeMenu()
-  const title = {
-    delete: '删除用户及其订阅',
-    'rotate-token': '轮换标准订阅链接（旧标准链接将失效，MRS 链接保持不变）',
-    'reset-traffic': '清零本期流量',
+  const prompt = {
+    delete: '为「' + u.username + '」删除用户及其订阅？',
+    'rotate-token': '为「' + u.username + '」轮换标准订阅链接（旧标准链接将失效，MRS 链接保持不变，现有代理连接不受影响）？',
+    'rotate-all':
+      '紧急全量重置「' +
+      u.username +
+      '」的凭证？\n\n将同时重置该成员的订阅链接 + VLESS UUID + Hysteria2 / AnyTLS 密码 + 专属 Reality ShortID；约 30 秒内全网节点生效，旧 YAML 文件将彻底失效（仅该成员需更新订阅，不影响其他用户）。',
+    'reset-traffic': '为「' + u.username + '」清零本期流量？',
   }[op]
-  if (!window.confirm('为「' + u.username + '」' + title + '？')) return
+  if (!window.confirm(prompt)) return
+  const isRotate = op === 'rotate-token' || op === 'rotate-all'
+  const success =
+    op === 'rotate-all' ? '已全量重置订阅链接与代理密钥（约 30 秒内全网节点生效）' : '操作已完成'
   return runUserAction(u, async () => {
     await api(
-      'admin/users/' + u.id + (op === 'delete' ? '' : '/' + op) +
-        (op === 'rotate-token' ? '' : '?expected_uid=' + encodeURIComponent(u.uid)),
+      'admin/users/' + u.id + (op === 'delete' ? '' : isRotate ? '/rotate-token' : '/' + op) +
+        (isRotate ? '' : '?expected_uid=' + encodeURIComponent(u.uid)),
       op === 'delete' ? 'DELETE' : 'POST',
-      op === 'rotate-token' ? { scope: 'sub', expected_uid: u.uid } : undefined,
+      isRotate ? { scope: op === 'rotate-all' ? 'all' : 'sub', expected_uid: u.uid } : undefined,
     )
+    if (isRotate) window.dispatchEvent(new Event('singplane-clear-secrets'))
     await load()
-  }, '操作已完成')
+  }, success)
 }
 const issued = ref<{ username: string; init_password: string } | null>(null)
 const { guard } = useSecretLifetime(() => { issued.value = null })
@@ -344,6 +353,7 @@ function copyIssued(value: string) {
     <div v-if="menuUser" id="user-row-menu" ref="menu" class="row-menu" role="group"
       :aria-label="menuUser.username + ' 的操作'" :style="{ left: menuPosition.left + 'px', top: menuPosition.top + 'px' }">
       <button :disabled="busy" @click="action(menuUser, 'rotate-token')"><KeyRound />轮换标准订阅链接</button>
+      <button class="warn-action" :disabled="busy" @click="action(menuUser, 'rotate-all')"><ShieldAlert />紧急全量重置（含代理密钥）</button>
       <button :disabled="busy" @click="action(menuUser, 'reset-traffic')"><RotateCw />重置流量</button>
       <button class="danger-text" :disabled="busy" @click="action(menuUser, 'delete')"><Trash2 />删除用户</button>
     </div>
@@ -439,3 +449,9 @@ function copyIssued(value: string) {
       <FormActions :busy="busy" @cancel="open = false" /></form
   ></Modal>
 </template>
+
+<style scoped>
+.row-menu .warn-action {
+  color: var(--amber);
+}
+</style>

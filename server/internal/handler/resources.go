@@ -57,6 +57,7 @@ func redactUserSecrets(row db.Record) db.Record {
 	delete(row, "proxy_uuid")
 	delete(row, "hy2_password")
 	delete(row, "anytls_password")
+	delete(row, "reality_short_id")
 	return row
 }
 func (a *API) list(r *http.Request, table string, s resource) (any, error) {
@@ -205,6 +206,18 @@ func (a *API) save(r *http.Request, table string, s resource, create bool) (any,
 	if fields == nil {
 		return nil, bad("expected object")
 	}
+	clearHy2ObfsPassword := false
+	if table == "endpoints" {
+		value, supplied := fields["clear_hy2_obfs_password"]
+		delete(fields, "clear_hy2_obfs_password")
+		if supplied && !create {
+			var ok bool
+			clearHy2ObfsPassword, ok = value.(bool)
+			if !ok {
+				return nil, bad("clear_hy2_obfs_password must be a boolean")
+			}
+		}
+	}
 	allowed := s.update
 	if create {
 		allowed = s.create
@@ -263,6 +276,20 @@ func (a *API) save(r *http.Request, table string, s resource, create bool) (any,
 				return nil, bad(err.Error())
 			}
 			fields[k] = normalized
+		case "reality_short_id":
+			raw, ok := v.(string)
+			if !ok {
+				return nil, bad("reality_short_id must be a string")
+			}
+			trimmed := strings.TrimSpace(raw)
+			if trimmed != "" {
+				if !db.ValidRealityShortID(trimmed) {
+					return nil, bad("invalid reality_short_id: must be 2 to 16 even hex characters")
+				}
+				fields[k] = strings.ToLower(trimmed)
+			} else {
+				fields[k] = ""
+			}
 		case "uid":
 			raw, ok := v.(string)
 			if !ok || !validAgentComponent(raw) {
@@ -312,6 +339,17 @@ func (a *API) save(r *http.Request, table string, s resource, create bool) (any,
 			}
 		}
 	}
+	if table == "endpoints" && !create {
+		if obfs, ok := fields["hy2_obfs"].(string); ok && strings.TrimSpace(obfs) == "" {
+			fields["hy2_obfs"] = ""
+			clearHy2ObfsPassword = true
+		}
+		password, _ := fields["hy2_obfs_password"].(string)
+		clearHy2ObfsPassword = clearHy2ObfsPassword && password == ""
+		if clearHy2ObfsPassword {
+			fields["hy2_obfs_password"] = ""
+		}
+	}
 	if len(fields) == 0 {
 		return nil, bad("no fields supplied")
 	}
@@ -343,6 +381,13 @@ func (a *API) save(r *http.Request, table string, s resource, create bool) (any,
 		}
 		q = tx
 	}
+	if table == "users" && create {
+		shortID, err := db.FreshRealityShortID(r.Context(), tx)
+		if err != nil {
+			return nil, err
+		}
+		fields["reality_short_id"] = shortID
+	}
 	if table == "endpoints" {
 		if err := validateEndpointRelay(r, tx, fields, create); err != nil {
 			return nil, err
@@ -360,7 +405,7 @@ func (a *API) save(r *http.Request, table string, s resource, create bool) (any,
 	} else {
 		assign := make([]string, 0, len(keys))
 		for _, k := range keys {
-			if table == "endpoints" && slices.Contains(endpointSecrets, k) {
+			if table == "endpoints" && slices.Contains(endpointSecrets, k) && !(k == "hy2_obfs_password" && clearHy2ObfsPassword) {
 				assign = append(assign, k+"=coalesce(nullif(?,''),"+k+")")
 			} else {
 				assign = append(assign, k+"=?")
@@ -393,6 +438,7 @@ func (a *API) save(r *http.Request, table string, s resource, create bool) (any,
 			redactUserSecrets(res)
 		} else {
 			delete(res, "anytls_password")
+			delete(res, "reality_short_id")
 		}
 	}
 	if tx != nil {
@@ -571,6 +617,7 @@ func (a *API) calibrate(r *http.Request, tx *sql.Tx, table string, fields db.Rec
 			redactUserSecrets(res)
 		} else {
 			delete(res, "anytls_password")
+			delete(res, "reality_short_id")
 		}
 	}
 	return res, tx.Commit()
@@ -710,8 +757,8 @@ func decodeRotateTokensRequest(r *http.Request) (rotateTokensRequest, error) {
 	if scope == "" {
 		scope = "both"
 	}
-	if scope != "sub" && scope != "mrs" && scope != "both" {
-		return rotateTokensRequest{}, bad("scope must be sub, mrs, or both")
+	if scope != "sub" && scope != "mrs" && scope != "both" && scope != "proxy" && scope != "all" {
+		return rotateTokensRequest{}, bad("scope must be sub, mrs, both, proxy, or all")
 	}
 	var expectedUID string
 	if body.ExpectedUID != nil {
@@ -770,35 +817,42 @@ func rotateTokensBody(ctx context.Context, tx *sql.Tx, id any, memberUID string,
 	if scope == "" {
 		scope = "both"
 	}
-	if scope != "sub" && scope != "mrs" && scope != "both" {
-		return nil, bad("scope must be sub, mrs, or both")
+	if scope != "sub" && scope != "mrs" && scope != "both" && scope != "proxy" && scope != "all" {
+		return nil, bad("scope must be sub, mrs, both, proxy, or all")
 	}
 	tokens := db.Record{}
-	if scope == "sub" || scope == "both" {
+	if scope == "sub" || scope == "both" || scope == "all" {
 		token, err := service.RotateSubToken(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
 		tokens["sub_token"] = token
 	}
-	if scope == "mrs" || scope == "both" {
+	if scope == "mrs" || scope == "both" || scope == "all" {
 		token, err := db.RotateMRSToken(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
 		tokens["mrs_token"] = token
 	}
+	if scope == "proxy" || scope == "all" {
+		if err := db.RotateProxyCredentials(ctx, tx, id); err != nil {
+			return nil, err
+		}
+		tokens["proxy_credentials_rotated"] = true
+	}
 	return tokens, nil
 }
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 func (a *API) install(w http.ResponseWriter, r *http.Request) (any, error) {
-	var panel, token, code, version, subDomain, subBase string
+	var panel, token, code, version, subDomain, subBase, otaPubKey string
 	err := a.db.QueryRowContext(r.Context(), `SELECT node_token,code,
 		(SELECT value FROM system_settings WHERE key='panel_base_url'),
 		(SELECT value FROM system_settings WHERE key='sub_domain'),
 		(SELECT value FROM system_settings WHERE key='sub_base_url'),
-		coalesce((SELECT value FROM system_settings WHERE key='singbox_target_version'),'')
-		FROM nodes WHERE id=?`, chi.URLParam(r, "id")).Scan(&token, &code, &panel, &subDomain, &subBase, &version)
+		coalesce((SELECT value FROM system_settings WHERE key='singbox_target_version'),''),
+		coalesce((SELECT value FROM system_settings WHERE key='agent_ota_public_key'),'')
+		FROM nodes WHERE id=?`, chi.URLParam(r, "id")).Scan(&token, &code, &panel, &subDomain, &subBase, &version, &otaPubKey)
 	if err != nil {
 		return nil, err
 	}
@@ -827,6 +881,9 @@ func (a *API) install(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	if version != "" {
 		command += " --singbox-version " + shellQuote(strings.TrimPrefix(version, "v"))
+	}
+	if otaPubKey != "" && service.ValidSHA256(otaPubKey) {
+		command += " --ota-public-key " + shellQuote(strings.ToLower(otaPubKey))
 	}
 	return db.Record{"node_token": token, "panel_url": panel, "command": command + ")"}, nil
 }

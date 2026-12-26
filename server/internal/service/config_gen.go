@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"singplane/server/internal/db"
 	"slices"
@@ -68,14 +70,15 @@ func Config(ctx context.Context, q db.Querier, node, now int64) (State, string, 
 	if err != nil {
 		return state, "", err
 	}
-	var config, status string
+	var config, status, agentVersion string
 	var retiringAt int64
-	if err := q.QueryRowContext(ctx, "SELECT base_config_json,status,retiring_at FROM nodes WHERE id=?", node).Scan(&config, &status, &retiringAt); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT base_config_json,status,retiring_at,agent_version FROM nodes WHERE id=?", node).Scan(&config, &status, &retiringAt, &agentVersion); err != nil {
 		return state, "", err
 	}
 	if status != "active" || retiringAt > 0 {
 		return hashState(state)
 	}
+	supportsMultiShortID := AgentSupportsMultiShortID(agentVersion)
 	var base struct {
 		LogLevel string `json:"log_level"`
 		Log      struct {
@@ -90,11 +93,18 @@ func Config(ctx context.Context, q db.Querier, node, now int64) (State, string, 
 	} else if base.Log.Level != "" {
 		state.LogLevel = base.Log.Level
 	}
+	allowLegacyShortID := true
+	var allowLegacyVal string
+	if err := q.QueryRowContext(ctx, "SELECT value FROM system_settings WHERE key='reality_allow_legacy_short_id'").Scan(&allowLegacyVal); err == nil {
+		allowLegacyShortID = !strings.EqualFold(strings.TrimSpace(allowLegacyVal), "false")
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return state, "", err
+	}
 	endpoints, err := db.Rows(ctx, q, "SELECT e.*"+activeEndpoints+" AND p.id=? ORDER BY e.inbound_tag", node)
 	if err != nil {
 		return state, "", err
 	}
-	users, err := db.Rows(ctx, q, `SELECT uid,tier,proxy_uuid,hy2_password,anytls_password FROM users WHERE status='active' AND (expire_at=0 OR expire_at>?) ORDER BY uid`, now)
+	users, err := db.Rows(ctx, q, `SELECT uid,tier,proxy_uuid,hy2_password,anytls_password,reality_short_id FROM users WHERE status='active' AND (expire_at=0 OR expire_at>?) ORDER BY uid`, now)
 	if err != nil {
 		return state, "", err
 	}
@@ -132,7 +142,10 @@ func Config(ctx context.Context, q db.Querier, node, now int64) (State, string, 
 		for _, k := range keys {
 			in[k] = e[k]
 		}
+		isReality := e["protocol"] == "vless" && e["reality_private_key"] != ""
 		members := []db.Record{}
+		shortIDs := []string{}
+		seenShortIDs := map[string]bool{}
 		for _, u := range users {
 			if e["allow_"+u["tier"].(string)] != int64(1) {
 				continue
@@ -140,12 +153,33 @@ func Config(ctx context.Context, q db.Querier, node, now int64) (State, string, 
 			m := db.Record{"uid": u["uid"]}
 			if e["protocol"] == "vless" {
 				m["uuid"] = u["proxy_uuid"]
+				if isReality && supportsMultiShortID {
+					rawSID, _ := u["reality_short_id"].(string)
+					if sid := strings.ToLower(strings.TrimSpace(rawSID)); db.ValidRealityShortID(sid) && !seenShortIDs[sid] {
+						shortIDs = append(shortIDs, sid)
+						seenShortIDs[sid] = true
+					}
+				}
 			} else {
 				m["password"] = u["hy2_password"]
 			}
 			members = append(members, m)
 		}
 		if len(members) > 0 {
+			if isReality && supportsMultiShortID {
+				rawLegacy, _ := e["reality_short_id"].(string)
+				legacy := strings.ToLower(strings.TrimSpace(rawLegacy))
+				if allowLegacyShortID && db.ValidRealityShortID(legacy) && !seenShortIDs[legacy] {
+					shortIDs = append(shortIDs, legacy)
+					seenShortIDs[legacy] = true
+				}
+				if len(shortIDs) == 0 && db.ValidRealityShortID(legacy) {
+					shortIDs = append(shortIDs, legacy)
+				}
+				if len(shortIDs) > 0 {
+					in["reality_short_ids"] = shortIDs
+				}
+			}
 			in["users"] = members
 			state.Inbounds = append(state.Inbounds, in)
 		}

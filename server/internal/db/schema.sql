@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
  mrs_token TEXT NOT NULL DEFAULT '',
  proxy_uuid TEXT NOT NULL UNIQUE CHECK(length(proxy_uuid)>0), hy2_password TEXT NOT NULL UNIQUE CHECK(length(hy2_password)>0),
  anytls_password TEXT NOT NULL DEFAULT '',
+ reality_short_id TEXT NOT NULL DEFAULT '',
  tier TEXT NOT NULL DEFAULT 'normal' CHECK(tier IN ('normal','silver','gold')),
  traffic_limit_bytes INTEGER NOT NULL DEFAULT 0 CHECK(traffic_limit_bytes>=0),
  upload_bytes INTEGER NOT NULL DEFAULT 0 CHECK(upload_bytes>=0),
@@ -25,6 +26,9 @@ CREATE TABLE IF NOT EXISTS users (
  must_enroll_passkey INTEGER NOT NULL DEFAULT 0,
  remark TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT (unixepoch()), updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_mrs_token ON users(mrs_token) WHERE mrs_token<>'';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_anytls_password ON users(anytls_password) WHERE anytls_password<>'';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_reality_short_id_lower ON users(lower(reality_short_id)) WHERE reality_short_id<>'';
 CREATE TABLE IF NOT EXISTS user_passkey_credentials (
  id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  name TEXT NOT NULL, credential_json TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -148,6 +152,7 @@ CREATE TABLE IF NOT EXISTS subscription_access_logs (
  kind TEXT NOT NULL CHECK(kind IN ('sub','mrs','legacy')),
  format TEXT NOT NULL DEFAULT 'mihomo',
  client_ip_hash TEXT NOT NULL, ip_masked TEXT NOT NULL, ip_prefix TEXT NOT NULL,
+ ip_raw TEXT NOT NULL DEFAULT '',
  user_agent TEXT NOT NULL DEFAULT '', client_family TEXT NOT NULL DEFAULT 'unknown',
  status_code INTEGER NOT NULL DEFAULT 200, anomaly_reason TEXT NOT NULL DEFAULT '',
  created_at INTEGER NOT NULL DEFAULT (unixepoch())
@@ -160,6 +165,7 @@ CREATE TABLE IF NOT EXISTS security_events (
  category TEXT NOT NULL,
  severity TEXT NOT NULL DEFAULT 'warn' CHECK(severity IN ('info','warn','high','critical')),
  ip_hash TEXT NOT NULL DEFAULT '', ip_masked TEXT NOT NULL DEFAULT '', ip_prefix TEXT NOT NULL DEFAULT '',
+ ip_raw TEXT NOT NULL DEFAULT '',
  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
  node_id INTEGER REFERENCES nodes(id) ON DELETE SET NULL,
  path TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', action_taken TEXT NOT NULL DEFAULT '',
@@ -178,7 +184,7 @@ END;
 
 CREATE TABLE IF NOT EXISTS ip_bans (
  id INTEGER PRIMARY KEY, ip_hash TEXT NOT NULL UNIQUE, ip_masked TEXT NOT NULL DEFAULT '',
- ip_prefix TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+ ip_prefix TEXT NOT NULL DEFAULT '', ip_raw TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
  source TEXT NOT NULL DEFAULT 'auto' CHECK(source IN ('auto','manual')),
  hit_count INTEGER NOT NULL DEFAULT 1 CHECK(hit_count>=1), expires_at INTEGER NOT NULL DEFAULT 0,
  created_at INTEGER NOT NULL DEFAULT (unixepoch())
@@ -198,3 +204,25 @@ CREATE TABLE IF NOT EXISTS user_active_sessions (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_active_sessions_seen ON user_active_sessions(last_seen_at);
 CREATE INDEX IF NOT EXISTS idx_active_sessions_user ON user_active_sessions(user_id, last_seen_at DESC);
+
+CREATE TABLE IF NOT EXISTS mrs_layers (
+ id INTEGER PRIMARY KEY,
+ scope TEXT NOT NULL DEFAULT 'mrs' CHECK(scope IN ('mrs','sub')),
+ name TEXT NOT NULL CHECK(length(trim(name))>0 AND length(name)<=64),
+ description TEXT NOT NULL DEFAULT '' CHECK(length(description)<=256),
+ enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+ sort_order INTEGER NOT NULL DEFAULT 100,
+ config_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(config_json)),
+ created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+ updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+ UNIQUE(scope, name)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_mrs_layers_scope_order ON mrs_layers(scope, sort_order ASC, id ASC);
+
+CREATE TABLE IF NOT EXISTS user_mrs_layers (
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ layer_id INTEGER NOT NULL REFERENCES mrs_layers(id) ON DELETE CASCADE,
+ created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+ PRIMARY KEY(user_id, layer_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_user_mrs_layers_layer ON user_mrs_layers(layer_id);

@@ -8,6 +8,28 @@
 
 - 继续扩展入站协议，候选包括 TUIC。
 
+## [1.3.0] - 2026-12-26
+
+### 新增（Added）
+
+- **仪表盘物理节点流量池、自定义 Bento 布局与外观工作室** · 仪表盘新增物理节点流量池总览与 12 列 Windows 磁贴风格可拖拽/缩放 Bento 网格（支持布局持久化）。新增侧滑外观工作室（Appearance Studio）与 `/api/v1/ui-appearance` 公共配置接口，支持实时切换主题配色、品牌图标与站点名称。
+- **可复用 MRS / 标准订阅叠加图层（Overlay Layers）** · 在 MRS Studio 与标准订阅工作台新增可复用叠加图层（`mrs_layers` / `user_mrs_layers`），支持按成员勾选绑定、叠加预览及完整配置快照备份与恢复。
+- **沙箱化 `mihomo -t` 内核校验** · 在 MRS 与标准订阅保存和预览时自动调用沙箱化 `mihomo -t` 对渲染结果执行内核级语法与配置校验（支持 `SINGPLANE_MIHOMO_BIN` 与 `SINGPLANE_MIHOMO_GEODATA_DIR`），提前拦截无效配置并在预览弹窗展示诊断信息。
+- **Agent 自愈 Watchdog 与离线 Ed25519 OTA 签名脚本** · `singplane-agent` 新增指数退避 `sing-box` 自愈看门狗（`watchdog.rs`，支持崩溃/假死检测与 OpenRC `zap` + `start` 恢复），[install-agent.sh](scripts/install-agent.sh) 升级 Alpine OpenRC 为带重启限流的 `supervise-daemon`。新增 [publish-agent-ota.py](scripts/publish-agent-ota.py) 离线 Ed25519 密钥生成与 `singplane-agent-ota-v1` 签名发布工具，配置 `agent_ota_public_key` 后安装命令自动附带 `--ota-public-key`，控制台升级弹窗支持预签名版本一键下发。
+- **安全与订阅审计全量 IP 脱敏眼开关** · 安全防御中心（`SecurityView`）与订阅审计（`SubAuditView`）默认继续脱敏展示来源 IP，管理员可按需点击眼睛图标临时查看完整 IP（服务端支持 `reveal_ip=1` 并配合前端自动重新隐藏）。
+
+### 改进（Changed）
+
+- **Mihomo YAML 排版、DNS 策略排序与 UTF-8 保留** · 重构 MRS 与标准订阅 YAML 序列化输出，统一 2 空格缩进、区块顺序与紧凑流式列表，保留原始 UTF-8 Emoji 与国旗字符不再转义；序列化前按特异性优先排序 `nameserver-policy` 与 `proxy-server-nameserver-policy` 键。
+- **MRS 健康检查地址与 Hysteria2 端点参数** · 策略组健康检查 URL 允许 RFC1918 / ULA 私网地址，同时继续禁止回环、链路本地与云元数据地址。端点编辑支持清空 Hysteria2 带宽限制与混淆口令，未设置时订阅渲染自动省略对应字段。
+- **前端弹窗稳定性与滚动性能** · 加固通用 `Modal` 顶层恢复机制与 `AgentUpgradeModal` 生命周期（打开期间暂停节点列表自动刷新）；移除长列表滚动玻璃卡片的 `backdrop-filter` 卡顿开销，并仅在页面激活时运行 `SecurityView` 定时器。
+
+### 安全（Security）
+
+- **每用户独立 Reality ShortID 与全量代理凭证轮换** · 引入 Scheme 1 每用户独立 Reality ShortID（Agent 支持多 ShortID 列表下发、校验与升级强制重推），并提供 `proxy` / `all` 范围的全量代理凭证轮换（成员门户支持带 60 秒冷却的紧急重置，管理台支持旧版共享 ShortID 兼容开关与安全回填校验）。
+- **双栈 IPv4/IPv6 并发共享检测去重** · 并发共享账号识别改为按 `max(IPv4 网段数, IPv6 网段数)` 计算有效网段，避免单设备双栈同时在线触发误报。
+- **依赖安全更新** · 升级 Rust Agent 依赖锁定版本以消除上游 RustSec 安全公告与撤回版本告警，`cargo audit` 保持零漏洞零警告。
+
 ## [1.2.0] - 2026-12-06
 
 ### 新增（Added）

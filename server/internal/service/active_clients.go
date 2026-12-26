@@ -160,6 +160,25 @@ func isPublicClientPrefix(raw string) bool {
 	return true
 }
 
+// countPublicClientNetworks counts distinct concurrent public networks without
+// double-counting IPv4 and IPv6 prefixes belonging to the same dual-stack client
+// network (effective = max(distinct IPv4 /24, distinct IPv6 /48)).
+func countPublicClientNetworks(prefixes map[string]struct{}) (effective, ipv4, ipv6 int64) {
+	for raw := range prefixes {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			continue
+		}
+		addr := p.Addr().Unmap()
+		if addr.Is4() {
+			ipv4++
+		} else if addr.Is6() {
+			ipv6++
+		}
+	}
+	return max(ipv4, ipv6), ipv4, ipv6
+}
+
 func activeSetting(ctx context.Context, tx *sql.Tx, key string, fallback int64) (int64, error) {
 	var raw string
 	err := tx.QueryRowContext(ctx, "SELECT value FROM system_settings WHERE key=?", key).Scan(&raw)
@@ -285,11 +304,15 @@ func SaveActiveClients(ctx context.Context, tx *sql.Tx, nodeID int64, obs []Acti
 			return nil, err
 		}
 		srows.Close()
-		prefixes, nodes := int64(len(pubPrefixes)), int64(len(pubNodes))
+		prefixes, v4Count, v6Count := countPublicClientNetworks(pubPrefixes)
+		nodes := int64(len(pubNodes))
 		if prefixes < limit {
 			continue
 		}
 		message := fmt.Sprintf("疑似账号共享：用户 #%d，近 %d 分钟在 %d 个公网网段活跃（涉及 %d 个节点）", id, window, prefixes, nodes)
+		if v4Count > 0 && v6Count > 0 {
+			message = fmt.Sprintf("疑似账号共享：用户 #%d，近 %d 分钟在 %d 个公网网段活跃（IPv4 %d / IPv6 %d，涉及 %d 个节点）", id, window, prefixes, v4Count, v6Count, nodes)
+		}
 		inserted, err := recordActiveEvent(ctx, tx, SecCatConcurrentSharing, id, message, now, cutoff, now+1)
 		if err != nil {
 			return nil, err
@@ -451,7 +474,8 @@ func QueryActiveDevices(ctx context.Context, d *sql.DB, now int64) (ActiveDevice
 	}
 	for i := range result.Users {
 		u := &result.Users[i]
-		u.ActivePrefixes = int64(len(userPrefixSets[u.UserID]))
+		effective, _, _ := countPublicClientNetworks(userPrefixSets[u.UserID])
+		u.ActivePrefixes = effective
 		u.Exceeded = u.ActivePrefixes >= result.IPLimit
 		result.Summary.ActiveUsers++
 		result.Summary.TotalPrefixes += u.ActivePrefixes

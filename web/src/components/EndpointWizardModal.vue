@@ -5,8 +5,8 @@ import type { Endpoint, EndpointFields, PhysicalNode } from '../types'
 import { api, copyText, generateHy2Cert, generateReality, useAction } from '../lib/api'
 import { useSecretLifetime } from '../lib/secrets'
 import {
-  buildEndpointPortChecklist, DEFAULT_VLESS_SNI, effectiveRelayListenPort, endpointDefaults,
-  endpointSaveBody, hostPort, inferNodeHost, nodeListenerPorts, protocolLabel, recommendedAnyTLSPadding,
+  buildEndpointPortChecklist, DEFAULT_VLESS_SNI, effectiveRelayListenPort, endpointBandwidthError,
+  endpointDefaults, endpointForm, endpointSaveBody, hostPort, inferNodeHost, nodeListenerPorts, protocolLabel, recommendedAnyTLSPadding,
   relayTransport, suggestEndpointMeta, suggestFreePort, tierFields, type PortChecklistEndpoint,
 } from '../lib/endpoints'
 import Modal from './Modal.vue'
@@ -31,7 +31,7 @@ const heading = ref<HTMLElement>()
 const saved = ref<Checklist | null>(null)
 watch([step, saved], () => heading.value?.focus(), { flush: 'post' })
 
-const form = reactive(endpointDefaults())
+const form = reactive(endpointForm(endpointDefaults()))
 form.physical_node_id = props.initialPhysicalNodeId ?? props.nodes[0]?.id ?? 0
 const physical = computed(() => props.nodes.find(n => n.id === form.physical_node_id))
 const isRelay = ref(false)
@@ -105,7 +105,6 @@ const draft = computed(() => endpointSaveBody({
   reality_handshake_server: form.reality_handshake_server.trim() || DEFAULT_VLESS_SNI,
   tls_alpn: form.protocol === 'hysteria2' ? 'h3' : '',
   anytls_padding_scheme: form.protocol === 'anytls' ? JSON.stringify(recommendedAnyTLSPadding) : '',
-  hy2_obfs_password: form.hy2_obfs ? form.hy2_obfs_password : '',
 }))
 const preview = computed(() => saved.value ?? buildEndpointPortChecklist(draft.value, props.nodes))
 const chain = computed(() => {
@@ -125,6 +124,8 @@ const credentialStatus = computed(() => {
 const configError = computed(() => {
   if (!validRoute.value) return '请选择有效且不同的落地节点与中转节点。'
   const d = draft.value
+  const bandwidthError = endpointBandwidthError(d)
+  if (bandwidthError) return bandwidthError
   if (!d.client_host || (isRelay.value && !d.relay_target_host)) return '请填写可连接的线路地址。'
   if (!d.name) return '请填写线路名称。'
   if (props.endpoints.some(e => e.name === d.name)) return '线路名称已被使用，请更换名称。'
@@ -225,8 +226,8 @@ function advance() {
             <label>TLS SNI<input v-model="sni" /></label>
             <label v-if="form.protocol === 'vless'">Reality 握手服务器<input v-model="form.reality_handshake_server" /></label>
             <template v-if="form.protocol === 'hysteria2'">
-              <label>上行带宽（Mbps）<input type="number" v-model.number="form.hy2_up_mbps" min="0" required /></label>
-              <label>下行带宽（Mbps）<input type="number" v-model.number="form.hy2_down_mbps" min="0" required /></label>
+              <label>上行带宽（Mbps）<input type="number" v-model.number="form.hy2_up_mbps" min="0" step="1" placeholder="留空不限（自动）" /></label>
+              <label>下行带宽（Mbps）<input type="number" v-model.number="form.hy2_down_mbps" min="0" step="1" placeholder="留空不限（自动）" /></label>
               <label>混淆<select v-model="form.hy2_obfs"><option value="">关闭</option><option value="salamander">salamander</option></select></label>
               <label v-if="form.hy2_obfs">混淆密码<input type="password" v-model="form.hy2_obfs_password" autocomplete="new-password" required /></label>
             </template>

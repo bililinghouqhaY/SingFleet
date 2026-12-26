@@ -40,6 +40,17 @@ type BackupStats struct {
 	Settings     int `json:"settings"`
 }
 
+type backupLayer struct {
+	Scope       string   `json:"scope"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Enabled     int      `json:"enabled"`
+	SortOrder   int      `json:"sort_order"`
+	Config      string   `json:"config_json"`
+	UpdatedAt   int64    `json:"updated_at"`
+	UserUIDs    []string `json:"user_uids"`
+}
+
 type Backup struct {
 	Format        string                    `json:"format"`
 	Scope         string                    `json:"scope"`
@@ -51,6 +62,7 @@ type Backup struct {
 	Users         []db.Record               `json:"users"`
 	Overrides     map[string]backupOverride `json:"user_mrs_configs"`
 	SubOverrides  map[string]backupOverride `json:"user_sub_configs,omitempty"`
+	MRSLayers     []backupLayer             `json:"mrs_layers,omitempty"`
 	Releases      []db.Record               `json:"singbox_releases"`
 	AgentReleases []db.Record               `json:"agent_releases,omitempty"`
 
@@ -68,6 +80,7 @@ type backupJSON struct {
 	Users         []db.Record                `json:"users"`
 	Overrides     map[string]backupOverride  `json:"user_mrs_configs"`
 	SubOverrides  *map[string]backupOverride `json:"user_sub_configs,omitempty"`
+	MRSLayers     []backupLayer              `json:"mrs_layers,omitempty"`
 	Releases      []db.Record                `json:"singbox_releases"`
 	AgentReleases []db.Record                `json:"agent_releases,omitempty"`
 }
@@ -85,6 +98,7 @@ func (b Backup) MarshalJSON() ([]byte, error) {
 		Endpoints:     b.Endpoints,
 		Users:         b.Users,
 		Overrides:     b.Overrides,
+		MRSLayers:     b.MRSLayers,
 		Releases:      b.Releases,
 		AgentReleases: b.AgentReleases,
 	}

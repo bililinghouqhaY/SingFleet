@@ -7,7 +7,7 @@
 用一份分流策略维护多种会员订阅，用一个 Go 服务管理节点、用量与可用性。
 
 <p>
-  <a href="CHANGELOG.md"><img alt="Release v1.2.0" src="https://img.shields.io/badge/release-v1.2.0-1F6FEB?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Release v1.3.0" src="https://img.shields.io/badge/release-v1.3.0-1F6FEB?style=flat-square"></a>
   <img alt="Go 1.26" src="https://img.shields.io/badge/Go-1.26-077D9B?style=flat-square">
   <img alt="Rust musl" src="https://img.shields.io/badge/Rust-musl-925233?style=flat-square">
   <img alt="Vue 3" src="https://img.shields.io/badge/Vue-3-167858?style=flat-square">
@@ -28,9 +28,9 @@
 
 | 部署与接入 | 订阅与运维 |
 | --- | --- |
-| **单文件控制面与原生中转** · `singplane-server` 将 HTTP API、调度器和 Vue 3 Liquid Glass 界面编入同一 Go 二进制，SQLite 启用 WAL，支持 VLESS/REALITY、Hysteria2、**AnyTLS**、**sing-box 原生托管 TCP/UDP 中转转发**与**两阶段节点下线**（`linux/amd64` & `arm64`）。 | **标准订阅 & MRS 双工作台** · 普通订阅与 MRS 各自拥有完整可视化配置工作台（全局基线、按用户覆盖、完整 Mihomo DNS 字段与自动模板加载）；普通订阅支持 Mihomo YAML、`?format=singbox`、`?format=uri`、`?format=base64` 与浏览器本地二维码，双令牌严格隔离。 |
-| **轻量 Agent 与双域 OTA** · `singplane-agent` 是静态 musl Rust 程序（约 2.5–3 MB），主动 HTTPS 同步且节点零入站管理口；支持本机 gRPC 计流、**TCP/UDP 活跃连接遥测**、**流媒体/AI 解锁探测矩阵**，以及独立签名域的内核 / Agent 自升级 OTA。 | **节点拓扑工作台与双门户** · 成员在 `/` 查看多格式订阅、额度与 60 小时／30 天可用性条；管理员在 `/admin` 使用**双画布交互式节点拓扑工作台（Node Workbench）**、四步端点向导、流量多维分析与可靠性状态页。 |
-| **私有面板与主动防御** · 公开的 `sub.example.com` 仅放行订阅、同步与下载，访问后台路径一律 `404`；管理台内置**主动防御中心**（疑似共享账号识别、IP/成员封禁、中文 Telegram 告警）与**订阅访问审计（`sub-audit`）**。 | **快照与加密备份** · 支持手动、定时和恢复前快照，可导出 `.json.gz` 或以 `scrypt + AES-256-GCM` 封装的 `.enc.json`。恢复在事务内生效，保留本机已注册的 Passkey。 |
+| **单文件控制面与原生中转** · `singplane-server` 将 HTTP API、调度器和 Vue 3 Liquid Glass 界面编入同一 Go 二进制，SQLite 启用 WAL，支持 VLESS/REALITY（**每用户独立 ShortID 与全量凭证轮换**）、Hysteria2、**AnyTLS**、**sing-box 原生托管 TCP/UDP 中转转发**与**两阶段节点下线**（`linux/amd64` & `arm64`）。 | **标准订阅 & MRS 双工作台** · 普通订阅与 MRS 各自拥有完整可视化配置工作台（全局基线、**可复用 Overlay 叠加图层**、按用户覆盖、完整 Mihomo DNS 字段、**沙箱化 `mihomo -t` 内核校验**与自动模板加载）；普通订阅支持 Mihomo YAML、`?format=singbox`、`?format=uri`、`?format=base64` 与浏览器本地二维码，双令牌严格隔离。 |
+| **轻量 Agent、自愈与双域 OTA** · `singplane-agent` 是静态 musl Rust 程序（约 2.5–3 MB），主动 HTTPS 同步且节点零入站管理口；内置 **`sing-box` 指数退避自愈 Watchdog**、本机 gRPC 计流、**TCP/UDP 活跃连接遥测**、**流媒体/AI 解锁探测矩阵**，以及独立签名域 + 离线签名脚本的内核 / Agent 自升级 OTA。 | **可定制 Bento 仪表盘与双门户** · 成员在 `/` 查看多格式订阅、额度、紧急凭证重置与 60 小时／30 天可用性条；管理员在 `/admin` 使用**物理节点流量池 + 可定制 Bento 仪表盘**、**外观工作室**、**双画布节点拓扑工作台**、四步端点向导与流量多维分析。 |
+| **私有面板与主动防御** · 公开的 `sub.example.com` 仅放行订阅、同步与下载，访问后台路径一律 `404`；管理台内置**主动防御中心**（**双栈 IPv4/IPv6 去重**的疑似共享账号识别、IP/成员封禁、中文 Telegram 告警、默认脱敏的全量 IP 临时查看眼开关）与**订阅访问审计（`sub-audit`）**。 | **快照与加密备份** · 支持手动、定时和恢复前快照，可导出 `.json.gz` 或以 `scrypt + AES-256-GCM` 封装的 `.enc.json`。恢复在事务内生效，保留本机已注册的 Passkey。 |
 
 ## 请求如何流动
 
@@ -59,7 +59,7 @@ SingPlane 提供三种标准部署路径，详见完整 [部署与运维手册](
 
 ### 方式 A：Docker Compose + Caddy（推荐）
 
-检出发行标签（如 `v1.2.0`），准备环境与 Caddy 隐身隔离配置后一键启动：
+检出发行标签（如 `v1.3.0`），准备环境与 Caddy 隐身隔离配置后一键启动：
 
 ```sh
 cp .env.example .env
@@ -99,7 +99,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://sub.example.com/admin  # 应返
 控制面需要 Go 1.26.x 与 Node.js 22.12+；构建 Rust Agent 另需 Rust stable、musl 工具链与 `protoc`。一键打包全部双架构发行产物：
 
 ```sh
-# 生成 dist/release-v1.2.0/ 及 SHA256SUMS（可加 --skip-agent 仅构建控制面）
+# 生成 dist/release-v1.3.0/ 及 SHA256SUMS（可加 --skip-agent 仅构建控制面）
 bash scripts/build-release.sh
 ```
 
@@ -109,7 +109,7 @@ bash scripts/build-release.sh
 mkdir -p -m 700 dist/local-data
 SINGPLANE_DB_PATH="$PWD/dist/local-data/singplane.db" \
 SINGPLANE_RP_ID=localhost SINGPLANE_RP_ORIGINS=http://localhost:3002 \
-./dist/release-v1.2.0/singplane-server-linux-amd64
+./dist/release-v1.3.0/singplane-server-linux-amd64
 ```
 
 ### 初始化管理台并接入首个节点
@@ -120,7 +120,7 @@ SINGPLANE_RP_ID=localhost SINGPLANE_RP_ORIGINS=http://localhost:3002 \
 
 ## 发行产物与校验
 
-每个正式标签（如 `v1.2.0`）通过自动化流水线产出静态双架构文件并附带 `SHA256SUMS`，版本规范见 [发行流程](docs/RELEASE_PROCESS.md) 与 [更新日志](CHANGELOG.md)：
+每个正式标签（如 `v1.3.0`）通过自动化流水线产出静态双架构文件并附带 `SHA256SUMS`，版本规范见 [发行流程](docs/RELEASE_PROCESS.md) 与 [更新日志](CHANGELOG.md)：
 
 | 产物文件 | 说明 |
 | --- | --- |

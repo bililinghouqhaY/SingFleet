@@ -33,22 +33,22 @@ type MRSDnsConfig struct {
 	Enable                bool           `json:"enable" yaml:"enable"`
 	IPv6                  bool           `json:"ipv6" yaml:"ipv6"`
 	Listen                string         `json:"listen" yaml:"listen,omitempty"`
-	EnhancedMode          string         `json:"enhanced_mode" yaml:"enhanced-mode"`
-	FakeIPRange           string         `json:"fake_ip_range" yaml:"fake-ip-range"`
-	FakeIPRange6          string         `json:"fake_ip_range6" yaml:"fake-ip-range6"`
-	FakeIPFilterMode      string         `json:"fake_ip_filter_mode" yaml:"fake-ip-filter-mode"`
-	FakeIPFilter          []string       `json:"fake_ip_filter" yaml:"fake-ip-filter"`
+	EnhancedMode          string         `json:"enhanced_mode" yaml:"enhanced-mode,omitempty"`
+	FakeIPRange           string         `json:"fake_ip_range" yaml:"fake-ip-range,omitempty"`
+	FakeIPRange6          string         `json:"fake_ip_range6" yaml:"fake-ip-range6,omitempty"`
+	FakeIPFilterMode      string         `json:"fake_ip_filter_mode" yaml:"fake-ip-filter-mode,omitempty"`
+	FakeIPFilter          []string       `json:"fake_ip_filter" yaml:"fake-ip-filter,omitempty"`
 	CacheAlgorithm        string         `json:"cache_algorithm" yaml:"cache-algorithm,omitempty"`
 	PreferH3              *bool          `json:"prefer_h3,omitempty" yaml:"prefer-h3,omitempty"`
 	RespectRules          *bool          `json:"respect_rules,omitempty" yaml:"respect-rules,omitempty"`
 	UseHosts              *bool          `json:"use_hosts,omitempty" yaml:"use-hosts,omitempty"`
 	UseSystemHosts        *bool          `json:"use_system_hosts,omitempty" yaml:"use-system-hosts,omitempty"`
 	Rebind                *bool          `json:"rebind,omitempty" yaml:"rebind,omitempty"`
-	DefaultNameserver     []string       `json:"default_nameserver" yaml:"default-nameserver"`
-	ProxyServerNameserver []string       `json:"proxy_server_nameserver" yaml:"proxy-server-nameserver"`
+	DefaultNameserver     []string       `json:"default_nameserver" yaml:"default-nameserver,omitempty"`
+	ProxyServerNameserver []string       `json:"proxy_server_nameserver" yaml:"proxy-server-nameserver,omitempty"`
 	NameserverPolicy      []MRSDnsPolicy `json:"nameserver_policy" yaml:"-"`
-	Nameserver            []string       `json:"nameserver" yaml:"nameserver"`
-	DirectNameserver      []string       `json:"direct_nameserver" yaml:"direct-nameserver"`
+	Nameserver            []string       `json:"nameserver" yaml:"nameserver,omitempty"`
+	DirectNameserver      []string       `json:"direct_nameserver" yaml:"direct-nameserver,omitempty"`
 	Hosts                 []MRSHostEntry `json:"hosts" yaml:"-"`
 }
 

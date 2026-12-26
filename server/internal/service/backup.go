@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -130,6 +131,59 @@ func captureBackup(ctx context.Context, tx *sql.Tx, scope string, now time.Time)
 		}
 		if err = subRows.Err(); err != nil {
 			return nil, err
+		}
+	}
+	layerScopes := []string{}
+	if scope == "full" || scope == "mrs" {
+		layerScopes = append(layerScopes, "mrs")
+	}
+	if scope == "full" || scope == "sub" {
+		layerScopes = append(layerScopes, "sub")
+	}
+	for _, ls := range layerScopes {
+		lRows, err := tx.QueryContext(ctx, `SELECT id,scope,name,description,enabled,sort_order,config_json,updated_at
+ FROM mrs_layers WHERE scope=? ORDER BY sort_order ASC, id ASC`, ls)
+		if err != nil {
+			return nil, err
+		}
+		type rawLayer struct {
+			id int64
+			bl backupLayer
+		}
+		var captured []rawLayer
+		for lRows.Next() {
+			var rl rawLayer
+			if err = lRows.Scan(&rl.id, &rl.bl.Scope, &rl.bl.Name, &rl.bl.Description, &rl.bl.Enabled, &rl.bl.SortOrder, &rl.bl.Config, &rl.bl.UpdatedAt); err != nil {
+				lRows.Close()
+				return nil, err
+			}
+			rl.bl.UserUIDs = []string{}
+			captured = append(captured, rl)
+		}
+		if err = lRows.Err(); err != nil {
+			lRows.Close()
+			return nil, err
+		}
+		lRows.Close()
+		for i := range captured {
+			uRows, err := tx.QueryContext(ctx, `SELECT u.uid FROM user_mrs_layers ul JOIN users u ON u.id=ul.user_id WHERE ul.layer_id=? ORDER BY u.uid ASC`, captured[i].id)
+			if err != nil {
+				return nil, err
+			}
+			for uRows.Next() {
+				var uid string
+				if err = uRows.Scan(&uid); err != nil {
+					uRows.Close()
+					return nil, err
+				}
+				captured[i].bl.UserUIDs = append(captured[i].bl.UserUIDs, uid)
+			}
+			if err = uRows.Err(); err != nil {
+				uRows.Close()
+				return nil, err
+			}
+			uRows.Close()
+			b.MRSLayers = append(b.MRSLayers, captured[i].bl)
 		}
 	}
 	return b, nil
@@ -301,14 +355,44 @@ func writeBackupTable(ctx context.Context, tx *sql.Tx, table backupTable, upsert
 		if row != nil {
 			// Supply legacy defaults for newer columns without mutating the checksummed snapshot.
 			cloned := false
+			cloneRow := func() {
+				if !cloned {
+					row = maps.Clone(row)
+					cloned = true
+				}
+			}
 			setDefault := func(k string, v any) {
 				if _, ok := row[k]; !ok {
-					if !cloned {
-						row = maps.Clone(row)
-						cloned = true
-					}
+					cloneRow()
 					row[k] = v
 				}
+			}
+			normalizeShortID := func(tableName string) error {
+				rawVal, exists := row["reality_short_id"]
+				if !exists || rawVal == nil {
+					return nil
+				}
+				rawSID, ok := rawVal.(string)
+				if !ok {
+					return invalidBackup("expected text in " + tableName + ".reality_short_id")
+				}
+				trimmed := strings.TrimSpace(rawSID)
+				if trimmed == "" {
+					if rawSID != "" {
+						cloneRow()
+						row["reality_short_id"] = ""
+					}
+					return nil
+				}
+				if !db.ValidRealityShortID(trimmed) {
+					return invalidBackup("invalid " + tableName + " reality_short_id")
+				}
+				normalized := strings.ToLower(trimmed)
+				if normalized != rawSID {
+					cloneRow()
+					row["reality_short_id"] = normalized
+				}
+				return nil
 			}
 			switch table.name {
 			case "nodes":
@@ -323,6 +407,9 @@ func writeBackupTable(ctx context.Context, tx *sql.Tx, table backupTable, upsert
 				setDefault("relay_listen_port", json.Number("0"))
 				setDefault("relay_target_host", "")
 				setDefault("relay_target_port", json.Number("0"))
+				if err := normalizeShortID("endpoints"); err != nil {
+					return err
+				}
 				if row["relay_managed"] == json.Number("1") {
 					host, _ := row["relay_target_host"].(string)
 					normalized, err := NormalizeRelayTargetHost(host)
@@ -330,12 +417,16 @@ func writeBackupTable(ctx context.Context, tx *sql.Tx, table backupTable, upsert
 						return invalidBackup("invalid managed relay destination")
 					}
 					if normalized != host {
-						row = maps.Clone(row)
+						cloneRow()
 						row["relay_target_host"] = normalized
 					}
 				}
 			case "users":
 				setDefault("anytls_password", "")
+				setDefault("reality_short_id", "")
+				if err := normalizeShortID("users"); err != nil {
+					return err
+				}
 			}
 		}
 		if len(row) != len(names) {
@@ -399,8 +490,22 @@ func (b *Backup) validateFull(ctx context.Context) error {
 	defer tx.Rollback()
 	for _, table := range b.tables() {
 		if err = writeBackupTable(ctx, tx, table, false); err != nil {
+			if errors.Is(err, ErrBackup) {
+				return err
+			}
 			return invalidBackup("invalid or conflicting " + table.name + " row")
 		}
+	}
+	var sidCollision bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM users u JOIN endpoints e
+		ON u.reality_short_id<>'' AND e.reality_short_id<>'' AND lower(u.reality_short_id)=lower(e.reality_short_id)
+	)`).Scan(&sidCollision)
+	if err != nil {
+		return err
+	}
+	if sidCollision {
+		return invalidBackup("user reality_short_id collides with endpoint reality_short_id")
 	}
 	var conflict bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM
@@ -459,7 +564,7 @@ func (b *Backup) prepareFullRestore(ctx context.Context, tx *sql.Tx) error {
 	for _, stmt := range []string{
 		"UPDATE nodes SET code=hex(randomblob(24)),node_token=hex(randomblob(24))",
 		"UPDATE endpoints SET name=hex(randomblob(24)),inbound_tag=hex(randomblob(24)),tag_suffix=hex(randomblob(24))",
-		"UPDATE users SET username=hex(randomblob(24)),sub_token=hex(randomblob(24)),mrs_token='',proxy_uuid=hex(randomblob(24)),hy2_password=hex(randomblob(24)),anytls_password=''",
+		"UPDATE users SET username=hex(randomblob(24)),sub_token=hex(randomblob(24)),mrs_token='',proxy_uuid=hex(randomblob(24)),hy2_password=hex(randomblob(24)),anytls_password='',reality_short_id=''",
 		"DELETE FROM singbox_releases",
 		"DELETE FROM agent_releases",
 	} {
@@ -489,6 +594,19 @@ func (b *Backup) apply(ctx context.Context, tx *sql.Tx, scope string) (BackupSta
 		}
 		for _, row := range missingAnyTLS {
 			if _, err := tx.ExecContext(ctx, "UPDATE users SET anytls_password=? WHERE id=?", db.Token(), row["id"]); err != nil {
+				return stats, nil, err
+			}
+		}
+		missingShortID, err := db.Rows(ctx, tx, "SELECT id FROM users WHERE reality_short_id=''")
+		if err != nil {
+			return stats, nil, err
+		}
+		for _, row := range missingShortID {
+			sid, err := db.FreshRealityShortID(ctx, tx)
+			if err != nil {
+				return stats, nil, err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE users SET reality_short_id=? WHERE id=?", sid, row["id"]); err != nil {
 				return stats, nil, err
 			}
 		}
@@ -575,6 +693,37 @@ func (b *Backup) apply(ctx context.Context, tx *sql.Tx, scope string) (BackupSta
 			}
 		} else {
 			warnings = append(warnings, "Backup omits user_sub_configs; preserved existing standard subscription overrides")
+		}
+	}
+	if len(b.MRSLayers) > 0 {
+		scopesToRestore := map[string]bool{}
+		if scope == "full" || scope == "mrs" {
+			scopesToRestore["mrs"] = true
+		}
+		if scope == "full" || scope == "sub" {
+			scopesToRestore["sub"] = true
+		}
+		for s := range scopesToRestore {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM mrs_layers WHERE scope=?", s); err != nil {
+				return stats, nil, err
+			}
+		}
+		for _, layer := range b.MRSLayers {
+			if !scopesToRestore[layer.Scope] {
+				continue
+			}
+			var layerID int64
+			if err := tx.QueryRowContext(ctx, `INSERT INTO mrs_layers(scope,name,description,enabled,sort_order,config_json,updated_at)
+ VALUES(?,?,?,?,?,?,?) RETURNING id`,
+				layer.Scope, layer.Name, layer.Description, layer.Enabled, layer.SortOrder, layer.Config, layer.UpdatedAt,
+			).Scan(&layerID); err != nil {
+				return stats, nil, err
+			}
+			for _, uid := range layer.UserUIDs {
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO user_mrs_layers(user_id,layer_id) SELECT id,? FROM users WHERE uid=?`, layerID, uid); err != nil {
+					return stats, nil, err
+				}
+			}
 		}
 	}
 	return stats, warnings, nil

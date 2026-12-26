@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"gopkg.in/yaml.v3"
 	"net/http"
 	"regexp"
 	"singplane/server/internal/db"
@@ -74,56 +73,100 @@ func PruneLegacyTokens(ctx context.Context, tx *sql.Tx, uid string) error {
 }
 
 type standardSubSnapshot struct {
-	user      db.Record
-	member    subMember
-	endpoints []db.Record
-	settings  map[string]string
+	user          db.Record
+	member        subMember
+	endpoints     []db.Record
+	settings      map[string]string
+	isLegacyToken bool
+	layers        []MRSLayer
 }
 
 // Select the whole user row so older databases can omit the AnyTLS password column.
-func authorizeStandardSubUser(ctx context.Context, tx *sql.Tx, token string, now int64) (db.Record, subMember, error) {
+func authorizeStandardSubUser(ctx context.Context, tx *sql.Tx, token string, now int64) (db.Record, subMember, bool, error) {
 	var subRow subMember
+	isLegacy := false
 	users, err := db.Rows(ctx, tx, "SELECT * FROM users WHERE sub_token=?", token)
 	if err != nil {
-		return nil, subRow, err
+		return nil, subRow, false, err
 	}
 	if len(users) == 0 {
 		var mappings string
 		if err := tx.QueryRowContext(ctx, "SELECT value FROM system_settings WHERE key='legacy_tier_tokens'").Scan(&mappings); err != nil {
-			return nil, subRow, err
+			return nil, subRow, false, err
 		}
 		var legacy map[string]legacyUser
 		if err = json.Unmarshal([]byte(mappings), &legacy); err != nil {
-			return nil, subRow, err
+			return nil, subRow, false, err
 		}
 		l, ok := legacy[token]
 		if !ok {
-			return nil, subRow, ErrSubscription
+			return nil, subRow, false, ErrSubscription
 		}
+		isLegacy = true
 		users, err = db.Rows(ctx, tx, "SELECT * FROM users WHERE uid=? AND tier=? AND NOT EXISTS(SELECT 1 FROM users WHERE mrs_token<>'' AND mrs_token=?)", l.UID, l.Tier, token)
 		if err != nil {
-			return nil, subRow, err
+			return nil, subRow, false, err
 		}
 	}
 	if len(users) == 0 {
-		return nil, subRow, ErrSubscription
+		return nil, subRow, false, ErrSubscription
 	}
 	u := users[0]
 	expiry := u["expire_at"].(int64)
 	if u["status"] != "active" || (expiry > 0 && expiry <= now) {
-		return nil, subRow, ErrSubscription
+		return nil, subRow, false, ErrSubscription
 	}
 	subRow, err = readSubMember(tx.QueryRowContext(ctx, subMemberQuery+"u.id=?", u["id"]))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, subRow, ErrSubscription
+			return nil, subRow, false, ErrSubscription
 		}
-		return nil, subRow, err
+		return nil, subRow, false, err
 	}
 	if subRow.HasConfigRow && !subRow.Enabled {
-		return nil, subRow, ErrSubscription
+		return nil, subRow, false, ErrSubscription
 	}
-	return u, subRow, nil
+	return u, subRow, isLegacy, nil
+}
+
+func AgentSupportsMultiShortID(version string) bool {
+	v := strings.TrimSpace(version)
+	if strings.HasPrefix(v, "v") || strings.HasPrefix(v, "V") {
+		v = v[1:]
+	}
+	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+		v = v[:idx]
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	patch, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil || major < 0 || minor < 0 || patch < 0 {
+		return false
+	}
+	if major != 1 {
+		return major > 1
+	}
+	if minor != 2 {
+		return minor > 2
+	}
+	return patch >= 2
+}
+
+func effectiveRealityShortID(user, endpoint db.Record) string {
+	agentVersion, _ := endpoint["physical_agent_version"].(string)
+	if AgentSupportsMultiShortID(agentVersion) && user != nil {
+		if raw, _ := user["reality_short_id"].(string); raw != "" {
+			if sid := strings.ToLower(strings.TrimSpace(raw)); db.ValidRealityShortID(sid) {
+				return sid
+			}
+		}
+	}
+	fallback, _ := endpoint["reality_short_id"].(string)
+	return fallback
 }
 
 func loadStandardSubscription(ctx context.Context, d *sql.DB, token string, now int64) (standardSubSnapshot, error) {
@@ -136,7 +179,7 @@ func loadStandardSubscription(ctx context.Context, d *sql.DB, token string, now 
 		return snap, err
 	}
 	defer tx.Rollback()
-	u, subRow, err := authorizeStandardSubUser(ctx, tx, token, now)
+	u, subRow, isLegacy, err := authorizeStandardSubUser(ctx, tx, token, now)
 	if err != nil {
 		return snap, err
 	}
@@ -145,18 +188,27 @@ func loadStandardSubscription(ctx context.Context, d *sql.DB, token string, now 
 		return snap, err
 	}
 	tier := u["tier"].(string)
-	endpoints, err := db.Rows(ctx, tx, "SELECT e.*"+activeEndpoints+" AND e.allow_"+tier+"=1 ORDER BY e.sort_order,e.id")
+	endpoints, err := db.Rows(ctx, tx, "SELECT e.*,p.agent_version AS physical_agent_version"+activeEndpoints+" AND e.allow_"+tier+"=1 ORDER BY e.sort_order,e.id")
 	if err != nil {
 		return snap, err
+	}
+	var layers []MRSLayer
+	if !isLegacy {
+		layers, err = LoadUserActiveMRSLayers(ctx, tx, "sub", u["id"].(int64))
+		if err != nil {
+			return snap, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return snap, err
 	}
 	return standardSubSnapshot{
-		user:      u,
-		member:    subRow,
-		endpoints: endpoints,
-		settings:  settings,
+		user:          u,
+		member:        subRow,
+		endpoints:     endpoints,
+		settings:      settings,
+		isLegacyToken: isLegacy,
+		layers:        layers,
 	}, nil
 }
 
@@ -169,8 +221,8 @@ func SubscriptionFor(ctx context.Context, d *sql.DB, token string, now int64) (S
 	u, subRow, endpoints, settings := snap.user, snap.member, snap.endpoints, snap.settings
 	tier := u["tier"].(string)
 	expiry := u["expire_at"].(int64)
-	if settings["sub_global_config"] != "" || subRow.HasConfigRow {
-		result.YAML, err = RenderStandardSubscription(settings, u, endpoints, subRow)
+	if settings["sub_global_config"] != "" || subRow.HasConfigRow || len(snap.layers) > 0 {
+		result.YAML, err = RenderStandardSubscription(settings, u, endpoints, subRow, snap.layers)
 		if err != nil {
 			return result, err
 		}
@@ -199,7 +251,7 @@ func SubscriptionFor(ctx context.Context, d *sql.DB, token string, now int64) (S
 			p["flow"] = e["vless_flow"]
 			p["network"] = "tcp"
 			if e["reality_public_key"] != "" {
-				p["reality-opts"] = db.Record{"public-key": e["reality_public_key"], "short-id": e["reality_short_id"]}
+				p["reality-opts"] = db.Record{"public-key": e["reality_public_key"], "short-id": effectiveRealityShortID(u, e)}
 			}
 		} else {
 			p["password"] = u["hy2_password"]
@@ -252,7 +304,7 @@ func SubscriptionFor(ctx context.Context, d *sql.DB, token string, now int64) (S
 	if err = injectPanelRoute(document, settings, names, ""); err != nil {
 		return result, err
 	}
-	result.YAML, err = yaml.Marshal(document)
+	result.YAML, err = marshalMihomoYAML(document)
 	if err != nil {
 		return result, err
 	}

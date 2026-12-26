@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { after, test } from 'node:test'
 import { createServer } from 'vite'
-import { createRenderer, createSSRApp, h, ssrContextKey } from 'vue'
+import * as Vue from 'vue'
+import { compileScript, compileTemplate, parse } from 'vue/compiler-sfc'
 import { renderToString } from 'vue/server-renderer'
+
+const { createRenderer, createSSRApp, h, ssrContextKey } = Vue
 
 // Use Vite's in-process module transform. No HTTP listener or backend is needed.
 const vite = await createServer({
@@ -13,7 +17,7 @@ const vite = await createServer({
 after(() => vite.close())
 const mrs = await vite.ssrLoadModule('/src/lib/mrs.ts')
 const { nodeInstallCommand, notice } = await vite.ssrLoadModule('/src/lib/api.ts')
-const { buildEndpointPortChecklist, endpointBody, endpointDefaults } = await vite.ssrLoadModule('/src/lib/endpoints.ts')
+const { buildEndpointPortChecklist, endpointBody, endpointDefaults, endpointSaveBody } = await vite.ssrLoadModule('/src/lib/endpoints.ts')
 
 test('port checklists distinguish direct NAT, managed TCP/UDP relays and manual Realm', () => {
   const nodes = [{ id: 1, code: 'tw1', name: '台湾' }, { id: 2, code: 'hk1', name: '香港' }]
@@ -98,6 +102,135 @@ test('managed relay editor previews the transport and effective NAT destination'
   assert.match(manual, /启用由中转节点 sing-box 自动转发/)
   assert.doesNotMatch(manual, /转发链路/)
   assert.doesNotMatch(await render({ relay_node_id: null }), /中转节点自动转发/)
+})
+
+function assertOptionalHy2Bandwidth(html) {
+  for (const direction of ['上行', '下行']) {
+    const input = html.match(new RegExp(direction + '带宽（Mbps）(<input[^>]*>)'))?.[1]
+    assert.ok(input, direction + '带宽输入框应存在')
+    assert.match(input, /type="number"/)
+    assert.match(input, /min="0"/)
+    assert.match(input, /step="1"/)
+    assert.match(input, /placeholder="留空不限（自动）"/)
+    assert.match(input, /value=""/)
+    assert.doesNotMatch(input, /\brequired\b/)
+  }
+}
+
+test('Hysteria2 editor saves optional bandwidth and obfuscation changes', async t => {
+  const { default: Editor } = await vite.ssrLoadModule('/src/components/EndpointEditor.vue')
+  const nodes = [{ id: 1, code: 'tw1', name: '台湾' }]
+  const fixture = {
+    ...endpointSaveBody({ ...endpointDefaults(), protocol: 'hysteria2', physical_node_id: 1,
+      name: 'Hy2', inbound_tag: 'in-hy2', client_host: 'tw1.example' }),
+    id: 10,
+  }
+  async function render(row) {
+    const context = {}
+    await renderToString(createSSRApp(Editor, { nodes, row }), context)
+    return context.teleports.body
+  }
+  const empty = await render(fixture)
+  assertOptionalHy2Bandwidth(empty)
+  assert.match(empty, /当前未启用混淆（无混淆密码）/)
+  assert.match(await render({ ...fixture, has_hy2_obfs_password: true }), /清除已存混淆密码/)
+  for (const blank of ['', null, undefined]) {
+    const body = endpointSaveBody({ ...fixture, hy2_up_mbps: blank, hy2_down_mbps: blank })
+    assert.deepEqual([body.hy2_up_mbps, body.hy2_down_mbps], [0, 0])
+  }
+
+  async function checkSave(t, changes, check, liveChanges = {}) {
+    const row = { ...fixture, ...changes }
+    const live = { ...row, ...liveChanges }
+    const requests = []
+    const events = []
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      if (options.method === 'GET') {
+        assert.equal(url, '/api/v1/admin/endpoints')
+        requests.push('GET')
+        return Response.json({ items: [live] })
+      }
+      assert.equal(options.method, 'PUT')
+      assert.equal(url, '/api/v1/admin/endpoints/10')
+      const body = JSON.parse(options.body)
+      requests.push(body)
+      return Response.json({ ...live, ...body })
+    })
+    globalThis.window = { setTimeout: () => 0 }
+    const app = createRenderer({
+      createElement: () => ({}), insert() {}, remove() {}, parentNode() {}, nextSibling() {},
+    }).createApp({ ...Editor, render: () => h('div') }, {
+      row, nodes, onClose: () => events.push('closed'), onSaved: () => events.push('saved'),
+    })
+    app.provide(ssrContextKey, {})
+    try {
+      await check(app.mount({}).$.setupState, requests, events)
+    } finally {
+      app.unmount()
+      notice.value = null
+      delete globalThis.window
+    }
+  }
+
+  await t.test('cleared bandwidth sends numeric zero and rejects negative or fractional values', t =>
+    checkSave(t, { hy2_up_mbps: 100, hy2_down_mbps: 200 }, async (state, requests, events) => {
+      assert.deepEqual([state.form.hy2_up_mbps, state.form.hy2_down_mbps], [100, 200])
+      for (const invalid of [-1, 1.5]) {
+        state.form.hy2_up_mbps = invalid
+        await state.save()
+        assert.deepEqual(requests, [])
+        assert.match(notice.value.message, /非负整数/)
+      }
+      state.form.hy2_up_mbps = ''
+      state.form.hy2_down_mbps = ''
+      await state.save()
+      assert.deepEqual(requests, ['GET', { hy2_up_mbps: 0, hy2_down_mbps: 0 }])
+      assert.deepEqual(events, ['saved'])
+      assert.equal(notice.value.error, false)
+    }))
+
+  await t.test('disabling obfuscation clears the stored password and discards typed input', t =>
+    checkSave(t, { hy2_obfs: 'salamander', has_hy2_obfs_password: true }, async (state, requests, events) => {
+      state.form.hy2_obfs_password = 'replacement'
+      state.form.hy2_obfs = ' '
+      assert.equal(state.clearObfsPassword, true)
+      assert.equal(state.form.hy2_obfs_password, '')
+      assert.match(state.obfsStatus, /保存后将关闭混淆并清除已存混淆密码/)
+      state.form.hy2_obfs = 'salamander'
+      assert.equal(state.clearObfsPassword, false)
+      state.form.hy2_obfs = ''
+      await state.save()
+      assert.deepEqual(requests, ['GET', { hy2_obfs: '', clear_hy2_obfs_password: true }])
+      assert.deepEqual(events, ['saved'])
+    }))
+
+  await t.test('clearing an orphaned password alone saves successfully', t =>
+    checkSave(t, { has_hy2_obfs_password: true }, async (state, requests, events) => {
+      assert.equal(state.form.hy2_obfs, '')
+      assert.match(state.obfsStatus, /仍有已存混淆密码/)
+      state.clearObfsPassword = true
+      await state.save()
+      assert.deepEqual(requests, ['GET', { clear_hy2_obfs_password: true }])
+      assert.deepEqual(events, ['saved'])
+    }))
+
+  await t.test('leaving a stored password blank preserves it when obfuscation stays enabled', t =>
+    checkSave(t, { hy2_obfs: 'salamander', has_hy2_obfs_password: true }, async (state, requests, events) => {
+      assert.equal(state.form.hy2_obfs_password, '')
+      state.form.name = 'Renamed'
+      await state.save()
+      assert.deepEqual(requests, ['GET', { name: 'Renamed' }])
+      assert.deepEqual(events, ['saved'])
+    }))
+
+  await t.test('a concurrent stored-password change still triggers conflict detection', t =>
+    checkSave(t, { has_hy2_obfs_password: true }, async (state, requests, events) => {
+      state.clearObfsPassword = true
+      await state.save()
+      assert.deepEqual(requests, ['GET'])
+      assert.deepEqual(events, [])
+      assert.match(notice.value.message, /线路配置已更新/)
+    }, { has_hy2_obfs_password: false }))
 })
 
 async function withAdminView(view, fetch, check, props = {}) {
@@ -223,6 +356,169 @@ test('installer open, Realm toggle and token copy bind the displayed node code',
   })
 })
 
+test('Agent OTA dialog keeps native and Nodes state in sync across sessions and saves', async () => {
+  async function clientComponent(name, imports = {}) {
+    const filename = '/src/components/' + name + '.vue'
+    const { default: component } = await vite.ssrLoadModule(filename)
+    const source = await readFile(new URL('..' + filename, import.meta.url), 'utf8')
+    const { descriptor } = parse(source, { filename })
+    const { code, errors } = compileTemplate({
+      source: descriptor.template.content, filename, id: name,
+      compilerOptions: {
+        mode: 'function', prefixIdentifiers: true, hoistStatic: false,
+        bindingMetadata: compileScript(descriptor, { id: name }).bindings,
+      },
+    })
+    assert.deepEqual(errors, [])
+    return {
+      ...component, render: new Function('Vue', code)(Vue),
+      setup(props, ctx) {
+        const bindings = component.setup(props, ctx)
+        for (const [name, value] of Object.entries(imports)) Object.defineProperty(bindings, name, { value })
+        return bindings
+      },
+    }
+  }
+  const Modal = await clientComponent('Modal')
+  const AgentUpgradeModal = await clientComponent('AgentUpgradeModal', { Modal })
+  const { default: Nodes } = await vite.ssrLoadModule('/src/views/NodesView.vue')
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const nodes = [
+    { id: 1, name: 'Canary', arch: 'amd64', status: 'active', agent_version: '1.2.2', desired_agent_version: '1.2.3' },
+    { id: 2, name: 'Follower', arch: 'arm64', status: 'active', agent_version: '1.2.2' },
+  ]
+  const body = { children: [], isConnected: true }
+  let observer
+  let tick
+  let loads = 0
+  const writes = []
+  function element(tag, text = '') {
+    return {
+      tag, text, children: [], props: {}, parent: null, open: false, modal: false,
+      get isConnected() { return this.parent?.isConnected ?? false },
+      addEventListener() {},
+      matches(selector) { return selector === ':modal' && this.modal },
+      showModal() {
+        assert.ok(this.isConnected && !this.open)
+        this.open = this.modal = true
+      },
+      close() {
+        if (!this.open) return
+        this.open = this.modal = false
+        setImmediate(() => this.props.onClose?.())
+      },
+    }
+  }
+  function remove(el) {
+    if (!el.parent) return
+    el.parent.children.splice(el.parent.children.indexOf(el), 1)
+    el.parent = null
+  }
+  const renderer = createRenderer({
+    createElement: element,
+    createComment: text => element('#comment', text),
+    createText: text => element('#text', text),
+    querySelector: selector => selector === 'body' ? body : null,
+    patchProp: (el, key, _old, value) => { el.props[key] = value },
+    setText: (el, text) => { el.text = text },
+    setElementText: (el, text) => { el.text = text },
+    parentNode: el => el.parent,
+    nextSibling: el => el.parent?.children[el.parent.children.indexOf(el) + 1],
+    remove,
+    insert(el, parent, anchor = null) {
+      remove(el)
+      el.parent = parent
+      parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, el)
+    },
+  })
+  const app = renderer.createApp({
+    ...Nodes,
+    render(_ctx, _cache, _props, state) {
+      const node = state.agentUpgradeNode
+      return state.agentUpgradeOpen ? h(AgentUpgradeModal, {
+        key: node?.id ?? 'fleet', node, globalTargetVersion: state.globalAgentVersion, fleetArches: state.agentFleetArches,
+        onClose: state.closeAgentUpgrade, onDone: state.load,
+      }) : h('div')
+    },
+  })
+  const originalFetch = globalThis.fetch
+  Object.assign(globalThis, {
+    document: Object.assign(new EventTarget(), { body, visibilityState: 'visible' }),
+    window: Object.assign(new EventTarget(), {
+      setTimeout: () => 0, setInterval: callback => { tick = callback }, clearInterval() {},
+    }),
+    MutationObserver: class {
+      constructor(callback) { observer = callback }
+      observe() {}
+      disconnect() { observer = undefined }
+    },
+    fetch: async (url, options) => {
+      if (url.endsWith('/admin/nodes')) {
+        loads++
+        return Response.json({ items: nodes })
+      }
+      if (url.includes('/admin/settings?')) return Response.json({ agent_target_version: '1.2.3' })
+      if (url.endsWith('/admin/agent-releases')) return Response.json({}, { status: 503 })
+      writes.push([url, options.method, JSON.parse(options.body)])
+      return Response.json({ ok: true })
+    },
+  })
+  app.provide(ssrContextKey, {})
+  const dialogs = () => body.children.filter(el => el.tag === 'dialog')
+  const prevent = () => ({ preventDefault() {} })
+  try {
+    const state = app.mount({ children: [] }).$.setupState
+    await flush()
+    state.openAgentUpgrade(state.data[0])
+    await flush()
+    const [first] = dialogs()
+    assert.equal(first?.modal, true)
+    tick()
+    assert.equal(loads, 1)
+
+    // A DOM move drops the top layer without clearing the open attribute or firing close.
+    first.modal = false
+    observer()
+    await flush()
+    assert.deepEqual(dialogs(), [first])
+    assert.equal(first.modal, true)
+    first.close()
+    await flush()
+    assert.equal(state.agentUpgradeOpen, false)
+    assert.deepEqual(dialogs(), [])
+
+    state.openAgentUpgrade(state.data[1])
+    await flush()
+    const [second] = dialogs()
+    assert.notEqual(second, first)
+    assert.equal(second.modal, true)
+    second.props.onCancel(prevent())
+    await flush()
+    assert.equal(state.agentUpgradeOpen, false)
+
+    state.openAgentUpgrade(state.data[0])
+    await flush()
+    const [third] = dialogs()
+    assert.equal(third.modal, true)
+    third.children.find(el => el.tag === 'section').children.find(el => el.tag === 'form').props.onSubmit(prevent())
+    await flush()
+    assert.deepEqual(writes, [['/api/v1/admin/nodes/1/upgrade-agent', 'POST', { version: '1.2.3' }]])
+    assert.equal(state.agentUpgradeOpen, false)
+    assert.deepEqual(dialogs(), [])
+    assert.equal(loads, 2)
+    tick()
+    await flush()
+    assert.equal(loads, 3)
+  } finally {
+    app.unmount()
+    globalThis.fetch = originalFetch
+    delete globalThis.MutationObserver
+    delete globalThis.document
+    delete globalThis.window
+    notice.value = null
+  }
+})
+
 test('node retirement can be cancelled and force deletion requires explicit confirmation', async () => {
   const node = { id: 3, code: 'edge-1', name: 'Edge' }
   const path = '/api/v1/admin/nodes/3'
@@ -263,6 +559,7 @@ test('Standard Subscription Studio scopes its snapshot, loads the displayed UID 
     requests.push([url, options.method, options.body && JSON.parse(options.body)])
     if (url === base + '/global') return Response.json({ config: { builtin_provider: {} } })
     if (url === base + '/users') return Response.json({ items: [member] })
+    if (url === base + '/layers') return Response.json({ items: [] })
     if (url === base + '/users/2?expected_uid=fixture%2F%2B2') return Response.json({ ...member, override: {} })
     if (url === base + '/preview') return Response.json({ yaml: 'proxies: [{name: node, type: direct, credential: private-fixture}]' })
     if (url === '/api/v1/admin/backups/snapshots') return Response.json({})
@@ -486,6 +783,7 @@ test('Studio refreshes the scope list on detail and save identity conflicts', as
   await withAdminView('MrsView', async (url, options) => {
     if (url.endsWith('/global')) return Response.json({ config: { builtin_provider: {} } })
     if (url.endsWith('/users')) return Response.json({ items: [member] })
+    if (url.endsWith('/layers')) return Response.json({ items: [] })
     requests.push([url, options.method, options.body && JSON.parse(options.body)])
     if (member.uid === 'first/+1' || options.method === 'PUT') {
       member.uid = options.method === 'GET' ? 'second' : 'third'
@@ -530,6 +828,7 @@ test('global and user save paths retain conflicting drafts and never enable a di
     if (path.endsWith('/global')) return Response.json({ updated_at: globalVersion, panel_domain: 'panel.example',
       config: { proxy_providers: [], rule_providers: [], builtin_provider: { name: 'singplane_nodes', prefix: 'SingPlane' } } })
     if (path.endsWith('/users')) return Response.json({ items: [member] })
+    if (path.endsWith('/layers')) return Response.json({ items: [] })
     return Response.json({ ...member, updated_at: userVersion, override: {} })
   }
   const app = createRenderer({
@@ -665,6 +964,19 @@ test('wizard uses topology hints and creates each protocol with clean credential
       const context = {}
       await renderToString(createSSRApp(Wizard, props), context)
       assert.match(context.teleports.body, /已按拓扑连线自动预选/)
+      if (protocol === 'hysteria2') {
+        const advanced = {}
+        await renderToString(createSSRApp({
+          ...Wizard,
+          setup(props, ctx) {
+            const state = Wizard.setup(props, ctx)
+            state.advance()
+            state.form.protocol = 'hysteria2'
+            return state
+          },
+        }, props), advanced)
+        assertOptionalHy2Bandwidth(advanced.teleports.body)
+      }
       const app = createRenderer({
         createElement: () => ({}), insert() {}, remove() {}, parentNode() {}, nextSibling() {},
       }).createApp({ ...Wizard, render: () => h('div') }, props)
@@ -675,6 +987,13 @@ test('wizard uses topology hints and creates each protocol with clean credential
         state.advance()
         assert.equal(state.step, 2)
         state.form.protocol = protocol
+        if (protocol === 'hysteria2') {
+          assert.deepEqual([state.form.hy2_up_mbps, state.form.hy2_down_mbps], ['', ''])
+          state.form.hy2_up_mbps = 100
+          state.form.hy2_down_mbps = 200
+          state.form.hy2_up_mbps = ''
+          state.form.hy2_down_mbps = 0
+        }
         if (relay) state.sni = 'custom.example'
         state.advance()
         assert.equal(state.step, 3)
@@ -715,6 +1034,7 @@ test('wizard uses topology hints and creates each protocol with clean credential
         assert.equal(body.reality_handshake_server, relay ? '' : 'www.cloudflare.com')
         assert.equal(body.tls_key_pem, relay ? 'key' : '')
         assert.equal(body.tls_alpn, protocol === 'hysteria2' ? 'h3' : '')
+        if (protocol === 'hysteria2') assert.deepEqual([body.hy2_up_mbps, body.hy2_down_mbps], [0, 0])
         assert.equal(Boolean(body.anytls_padding_scheme), protocol === 'anytls')
         assert.deepEqual(events, [buildEndpointPortChecklist(body, wizardNodes)])
         assert.deepEqual(state.saved, events[0])
@@ -725,4 +1045,63 @@ test('wizard uses topology hints and creates each protocol with clean credential
       }
     })
   }
+})
+
+test('MRS overlay layers fold onto user baseline and support layer creation with user checkboxes', async () => {
+  const { foldLayersOntoConfig, createEmptyLayerDraft } = await vite.ssrLoadModule('/src/lib/mrsDraft.ts')
+  const base = {
+    basic: {},
+    dns: { fake_ip_filter: ['MATCH,fake-ip'], nameserver_policy: [], hosts: [] },
+    builtin_provider: { enabled: true, name: 'SingPlane' },
+    proxy_providers: [],
+    custom_proxies: [{ name: '直连', enabled: true, yaml: 'name: 直连\ntype: direct' }],
+    proxy_groups: [
+      { name: '默认', category: 'base', enabled: true, type: 'select', proxies: ['全部节点'], include_all: false, use: [] },
+      { name: '全部节点', category: 'base', enabled: true, type: 'select', proxies: [], include_all: true, use: [] },
+    ],
+    rules: [{ enabled: true, category: 'fallback', rule: 'MATCH,默认' }],
+    rule_providers: [],
+    cdn_mirror: '',
+  }
+  const layer = createEmptyLayerDraft('mrs', '公司内网分流', {
+    custom_proxies: [{ name: 'CorpVPN-HY2', enabled: true, yaml: 'name: CorpVPN-HY2\ntype: direct' }],
+    extra_groups: [{ name: 'CorpVPN', category: 'custom', enabled: true, type: 'select', proxies: ['CorpVPN-HY2'], include_all: false, use: [], exclude_type: '', filter: '', exclude_filter: '', url: '', interval: 0, tolerance: 0 }],
+    group_order: ['默认', 'CorpVPN', '全部节点'],
+    extra_rules: [{ enabled: true, category: 'custom', rule: 'IP-CIDR,192.168.10.0/24,CorpVPN,no-resolve' }],
+    extra_fake_ip_filter: ['DOMAIN-SUFFIX,corp.example.com,real-ip'],
+  }, [1, 2])
+  const folded = foldLayersOntoConfig(base, [layer])
+  assert.deepEqual(folded.proxy_groups.map(g => g.name), ['默认', 'CorpVPN', '全部节点'])
+  assert.deepEqual(folded.custom_proxies.map(p => p.name), ['直连', 'CorpVPN-HY2'])
+  assert.equal(folded.rules[0].rule, 'IP-CIDR,192.168.10.0/24,CorpVPN,no-resolve')
+  assert.equal(folded.rules.at(-1).rule, 'MATCH,默认')
+  assert.equal(folded.dns.fake_ip_filter[0], 'DOMAIN-SUFFIX,corp.example.com,real-ip')
+
+  const members = [
+    { user_id: 1, uid: 'u1', username: 'owner', mode: 'inherit', enabled: true, status: 'active', layer_ids: [] },
+    { user_id: 2, uid: 'u2', username: 'member', mode: 'inherit', enabled: true, status: 'active', layer_ids: [] },
+  ]
+  const savedLayerPayloads = []
+  await withAdminView('MrsView', async (url, options) => {
+    if (url.endsWith('/global')) return Response.json({ updated_at: 1, config: base })
+    if (url.endsWith('/users')) return Response.json({ items: members })
+    if (url.endsWith('/layers') && (!options?.method || options.method === 'GET')) return Response.json({ items: [] })
+    if (url.endsWith('/layers') && options?.method === 'POST') {
+      const body = JSON.parse(options.body)
+      savedLayerPayloads.push(body)
+      return Response.json({ id: 7, scope: 'mrs', ...body, created_at: 100, updated_at: 100 })
+    }
+    return Response.json({ ok: true })
+  }, async state => {
+    await state.startCreateLayer('公司内网分流')
+    assert.equal(state.scope, 'layer')
+    state.toggleLayerUser(1)
+    state.toggleLayerUser(2)
+    assert.deepEqual(state.layer.user_ids, [1, 2])
+    await state.save()
+    assert.equal(savedLayerPayloads.length, 1)
+    assert.equal(savedLayerPayloads[0].name, '公司内网分流')
+    assert.deepEqual(savedLayerPayloads[0].user_ids, [1, 2])
+    assert.equal(state.selectedLayerId, 7)
+  })
 })

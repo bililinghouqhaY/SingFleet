@@ -102,6 +102,28 @@ export interface EndpointAnalytics extends AnalyticsPeriod {
   series: TrafficBucket[]
   users: (Pick<User, 'id' | 'uid' | 'username' | 'tier'> & DirectionalShare & { last_active_ts: number })[]
 }
+export interface NodeTrafficPoolItem {
+  id: number
+  code: string
+  name: string
+  region: string
+  status: string
+  used_bytes: number
+  quota_bytes: number
+  used_percent: number
+}
+export interface NodeTrafficPool {
+  used_bytes: number
+  total_quota_bytes: number
+  remaining_bytes: number
+  used_percent: number
+  all_nodes_used_bytes: number
+  quota_nodes: number
+  unlimited_nodes: number
+  warning_nodes: number
+  critical_nodes: number
+  top_nodes: NodeTrafficPoolItem[]
+}
 export interface Dashboard extends AnalyticsPeriod {
   summary: PeriodTraffic & {
     total_users: number
@@ -126,6 +148,7 @@ export interface Dashboard extends AnalyticsPeriod {
   route_breakdown: RouteBreakdown[]
   peak_hours: PeakHourItem[]
   node_alerts: { code: string; name: string; used_percent: number; status: NodeStatus }[]
+  node_traffic_pool?: NodeTrafficPool
 }
 export interface User {
   id: number
@@ -458,6 +481,41 @@ export interface UserMRSOverride {
   custom_config: MRSConfig | null
 }
 
+export interface MRSLayerCounts {
+  providers: number
+  proxies: number
+  groups: number
+  rules: number
+  rule_providers: number
+  dns: number
+}
+
+export interface MRSLayerSummary {
+  id: number
+  scope: 'mrs' | 'sub'
+  name: string
+  description: string
+  enabled: boolean
+  sort_order: number
+  user_ids: number[]
+  counts: MRSLayerCounts
+  created_at: number
+  updated_at: number
+}
+
+export interface MRSLayerDetail {
+  id: number
+  scope: 'mrs' | 'sub'
+  name: string
+  description: string
+  enabled: boolean
+  sort_order: number
+  override: UserMRSOverride
+  user_ids: number[]
+  created_at: number
+  updated_at: number
+}
+
 export interface MRSUserDetailResponse {
   user_id: number
   uid: string
@@ -465,11 +523,13 @@ export interface MRSUserDetailResponse {
   enabled: boolean
   mode: 'inherit' | 'custom'
   node_prefix: string
+  layer_ids?: number[]
   override: UserMRSOverride
   updated_at: number
 }
 
 export interface UserMRSSummary extends Omit<MRSUserDetailResponse, 'override' | 'updated_at'> {
+  layer_ids?: number[]
   tier: string
   status: string
   extra_providers_count: number
@@ -487,6 +547,13 @@ export interface MRSGlobalResponse {
   panel_node_filter: string
 }
 
+export interface MihomoValidationResult {
+  enabled: boolean
+  ok: boolean
+  version?: string
+  error?: string
+}
+
 export interface MRSPreviewResponse {
   yaml: string
   warnings: string[]
@@ -497,6 +564,7 @@ export interface MRSPreviewResponse {
     rules: number
     rule_providers: number
   }
+  validation?: MihomoValidationResult
 }
 
 export interface UptimeBar {
@@ -605,6 +673,8 @@ export interface SubAuditUserRisk {
   last_pull_at: number
   last_client_family: string
   last_ip_masked: string
+  last_ip_raw?: string
+  has_full_ip?: boolean
   risk_level: 'normal' | 'watch' | 'high'
 }
 
@@ -616,6 +686,8 @@ export interface SubAuditLogEntry {
   kind: 'sub' | 'mrs' | 'legacy'
   format: string
   ip_masked: string
+  ip_raw?: string
+  has_full_ip?: boolean
   client_family: string
   user_agent: string
   status_code: number
@@ -638,6 +710,8 @@ export interface SecurityEvent {
   severity: SecuritySeverity
   ip_masked: string
   ip_prefix: string
+  ip_raw?: string
+  has_full_ip?: boolean
   user_id: number | null
   username: string
   node_id: number | null
@@ -653,6 +727,8 @@ export interface IPBan {
   version?: string
   ip_masked: string
   ip_prefix: string
+  ip_raw?: string
+  has_full_ip?: boolean
   reason: string
   source: 'auto' | 'manual'
   hit_count: number

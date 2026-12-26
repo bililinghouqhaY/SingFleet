@@ -2,16 +2,20 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"github.com/go-chi/chi/v5"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"singplane/server/internal/auth"
 	"singplane/server/internal/db"
 	"singplane/server/internal/service"
+	"strconv"
+	"sync"
 	"time"
 )
 
@@ -35,7 +39,70 @@ func (a *API) initLogin(w http.ResponseWriter, r *http.Request) (any, error) {
 
 type portalAction func(*http.Request, *sql.Tx, *auth.Member) (any, error)
 
-const maxPortalBodyBytes = 64 << 10
+const (
+	maxPortalBodyBytes        = 64 << 10
+	portalProxyRotateCooldown = 60 * time.Second
+)
+
+type proxyRotateCooldown struct {
+	mu   sync.Mutex
+	last map[int64]time.Time
+}
+
+var proxyRotateCooldowns sync.Map // *sql.DB -> *proxyRotateCooldown
+
+func (a *API) proxyCooldown() *proxyRotateCooldown {
+	if c, ok := proxyRotateCooldowns.Load(a.db); ok {
+		return c.(*proxyRotateCooldown)
+	}
+	c, _ := proxyRotateCooldowns.LoadOrStore(a.db, &proxyRotateCooldown{last: make(map[int64]time.Time)})
+	return c.(*proxyRotateCooldown)
+}
+
+func (c *proxyRotateCooldown) acquire(userID int64, now time.Time) (prev time.Time, hadPrev bool, retryAfter time.Duration, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.last) > 1024 {
+		for id, ts := range c.last {
+			if now.Sub(ts) >= portalProxyRotateCooldown {
+				delete(c.last, id)
+			}
+		}
+	}
+	if ts, exists := c.last[userID]; exists {
+		if elapsed := now.Sub(ts); elapsed < portalProxyRotateCooldown {
+			return ts, true, portalProxyRotateCooldown - elapsed, false
+		}
+		prev, hadPrev = ts, true
+	}
+	c.last[userID] = now
+	return prev, hadPrev, 0, true
+}
+
+func (c *proxyRotateCooldown) restore(userID int64, attemptedAt, prev time.Time, hadPrev bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cur, exists := c.last[userID]; exists && cur.Equal(attemptedAt) {
+		if hadPrev {
+			c.last[userID] = prev
+		} else {
+			delete(c.last, userID)
+		}
+	}
+}
+
+type retryAfterError struct {
+	err        error
+	retryAfter int
+}
+
+func (e retryAfterError) Error() string { return e.err.Error() }
+func (e retryAfterError) Unwrap() error { return e.err }
+
+type portalHooks struct {
+	onRollback func()
+}
+type portalHooksKey struct{}
 
 func (a *API) portal(action portalAction) http.HandlerFunc {
 	return wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -62,11 +129,25 @@ func (a *API) portal(action portalAction) http.HandlerFunc {
 		if member.Scope != auth.UserScope {
 			return nil, apiError{403, "passkey enrollment required"}
 		}
-		result, err := action(r, tx, member)
+		hooks := &portalHooks{}
+		result, err := action(r.WithContext(context.WithValue(r.Context(), portalHooksKey{}, hooks)), tx, member)
 		if err != nil {
+			if hooks.onRollback != nil {
+				hooks.onRollback()
+			}
+			var ra retryAfterError
+			if errors.As(err, &ra) && ra.retryAfter > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(ra.retryAfter))
+			}
 			return nil, err
 		}
-		return result, tx.Commit()
+		if err := tx.Commit(); err != nil {
+			if hooks.onRollback != nil {
+				hooks.onRollback()
+			}
+			return nil, err
+		}
+		return result, nil
 	})
 }
 
@@ -191,10 +272,44 @@ func (a *API) me(r *http.Request, tx *sql.Tx, u *auth.Member) (any, error) {
 	return result, err
 }
 func (a *API) rotateMemberToken(r *http.Request, tx *sql.Tx, u *auth.Member) (any, error) {
-	if _, err := rotateTokens(r, tx, u.ID, u.UID); err != nil {
+	req, err := decodeRotateTokensRequest(r)
+	if err != nil {
 		return nil, err
 	}
-	return memberSubscriptionLinks(r, tx, u.ID, u.UID)
+	if req.ExpectedUID != "" && req.ExpectedUID != u.UID {
+		return nil, apiError{409, "user identity has changed"}
+	}
+	if req.Scope == "proxy" || req.Scope == "all" {
+		now := time.Now()
+		prev, hadPrev, retryAfter, ok := a.proxyCooldown().acquire(u.ID, now)
+		if !ok {
+			secs := int(math.Ceil(retryAfter.Seconds()))
+			if secs < 1 {
+				secs = 1
+			}
+			return nil, retryAfterError{
+				err:        apiError{http.StatusTooManyRequests, "proxy credential rotation is on cooldown; please retry later"},
+				retryAfter: secs,
+			}
+		}
+		if hooks, _ := r.Context().Value(portalHooksKey{}).(*portalHooks); hooks != nil {
+			hooks.onRollback = func() {
+				a.proxyCooldown().restore(u.ID, now, prev, hadPrev)
+			}
+		}
+	}
+	tokens, err := rotateTokensBody(r.Context(), tx, u.ID, u.UID, req)
+	if err != nil {
+		return nil, err
+	}
+	links, err := memberSubscriptionLinks(r, tx, u.ID, u.UID)
+	if err != nil {
+		return nil, err
+	}
+	if rotated, ok := tokens["proxy_credentials_rotated"].(bool); ok && rotated {
+		links["proxy_credentials_rotated"] = true
+	}
+	return links, nil
 }
 func (a *API) removeMemberPasskey(r *http.Request, tx *sql.Tx, u *auth.Member) (any, error) {
 	return db.Record{"ok": true}, deletePasskey(r, tx, "user_passkey_credentials", "user_id", u.ID)

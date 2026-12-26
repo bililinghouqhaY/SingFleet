@@ -35,7 +35,7 @@ mkdir -p downloads
 编辑 `.env`，将下列赋值与现有同名项合并。设置 `SINGPLANE_ADMIN_CIDRS` 为获准访问**双门户**的客户端或 VPN 出口网段，以 Caddy 实际看到的直连来源为准。若多个客户端共用一个网关，请在网关处也限制访问。将两个域名解析到入口，并确保公网 TCP 80、443 可供 Caddy 完成证书验证。保留 Caddy 的证书数据卷。
 
 ```dotenv
-SINGPLANE_VERSION=1.2.0
+SINGPLANE_VERSION=1.3.0
 SINGPLANE_PUBLIC_DOMAIN=sub.example.com
 SINGPLANE_ADMIN_DOMAIN=dash.example.com
 SINGPLANE_RP_ID=dash.example.com
@@ -142,7 +142,7 @@ SINGPLANE_RP_ID=localhost SINGPLANE_RP_ORIGINS=http://localhost:3002 \
 | --- | --- |
 | 脚本升级与回滚 | 从目标发行目录运行 `sudo sh ./install-server.sh --upgrade --binary ./singplane-server-linux-amd64`（按主机替换架构）。脚本备份旧二进制，重启或健康检查失败时自动回滚。若上线后需主动退回，先核对旧版与现有数据库的兼容性，再用旧发行的二进制与原始清单执行相同升级命令。有不兼容迁移时，停服并一并恢复升级前的数据库和程序。卸载使用 `--uninstall`，默认保留配置和数据。 |
 | Docker 镜像升级 | 在同一 Compose 项目更新到目标标签的源码及配置，同步 `.env` 的 `SINGPLANE_VERSION`，运行 `dc up -d --build`。查看 `dc ps`，用 `dc exec singplane singplane-server --version` 核对镜像里的实际版本。回滚时取回前一标签的源码与设置，在同一项目重建并保留原数据卷。 |
-| Agent 自升级 | 在支持自升级的节点上预置 `ota_public_key`。在与面板同源的下载目录，将校验过的安装文件另存为 `singplane-agent-<版本>-linux-<架构>`（版本不含 `v`）。例如 AMD64 版 1.2.0 在该目录执行 `cp singplane-agent-linux-amd64 singplane-agent-1.2.0-linux-amd64`。保留各节点仍需下载的版本，在控制面登记 SHA-256 及以 `singplane-agent-ota-v1` 为签名域的 Ed25519 签名。向单个节点下发目标版本，确认新版本心跳后再扩大范围。旧 Agent 可重新运行经校验的安装脚本，以 `--skip-singbox` 仅更新 Agent。 |
+| Agent 自升级 | 在支持自升级的节点上预置 `ota_public_key`（在控制面设置 `agent_ota_public_key` 后，节点安装命令会自动附带 `--ota-public-key`）。在与面板同源的下载目录，将校验过的安装文件另存为 `singplane-agent-<版本>-linux-<架构>`（版本不含 `v`）。例如 AMD64 版 1.3.0 在该目录执行 `cp singplane-agent-linux-amd64 singplane-agent-1.3.0-linux-amd64`，也可使用 [离线签名发布脚本](../scripts/publish-agent-ota.py) 生成 Ed25519 密钥与 `singplane-agent-ota-v1` 签名清单。在控制面登记 SHA-256 与签名后，先向单个节点下发目标版本，确认新版本心跳后再扩大范围。旧 Agent 可重新运行经校验的安装脚本，以 `--skip-singbox` 仅更新 Agent。 |
 | sing-box 内核 OTA | 将带 `with_v2ray_api` 的内核放在与 Agent 面板 URL 同源的 `/downloads/`。节点预先配置 `ota_public_key`。发布方为每个架构提供对应版本、SHA-256 和以 `singplane-ota-v1` 为签名域的 Ed25519 签名，通过管理升级接口提交。先在单个节点推送，核对内核版本、配置检查、健康和用量后再推送全网。签名或校验失败时查看节点错误，保留旧内核运行。 |
 
 **异机恢复。** 在“备份与快照”按需选择标准订阅（`sub`）、MRS（`mrs`）或全量配置（`full`）。使用强口令导出 `.enc.json`，文件和口令分开保存。普通 `.json.gz` 只做压缩，全量文件含节点和订阅凭据。先在新机器按相同 RP 设置部署并注册本机管理员 Passkey，再上传备份、输入口令，检查范围、摘要与记录数后确认恢复。服务会先创建 `auto_pre_restore` 安全快照，按 UID 对齐成员，并保护目标机已绑定的 Passkey。配置快照不含凭据表、小时流量或可用性历史。迁到空数据库后，为成员重新签发注册口令。核对域名、证书、下载源和首个节点同步后再切换入口。[快照与恢复语义](ARCHITECTURE.md)

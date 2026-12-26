@@ -258,7 +258,9 @@ description="$name"
 supervisor="supervise-daemon"
 command="$exe"
 command_args="$args"
-respawn_delay=3
+respawn_delay=5
+respawn_max=10
+respawn_period=600
 output_log="/var/log/$name.log"
 error_log="/var/log/$name.err"
 depend() { need net; }
@@ -279,8 +281,17 @@ ROTATE
     fi
     restart=false
     if service_exists "$name"; then
-        cmp -s "$work/unit" "$dest" || return 0
-        if [ "$name" = sing-box ] && [ "$core_replaced" = true ]; then restart=true; fi
+        if [ "$init" = openrc ] && [ "$name" = sing-box ] &&
+            ! grep -q '^[[:space:]]*supervisor=' "$dest" &&
+            grep -q '^[[:space:]]*command_background=' "$dest"; then
+            [ -e "$dest.pre-supervise.bak" ] || cp -p "$dest" "$dest.pre-supervise.bak"
+            rc-service "$name" stop >/dev/null 2>&1 || rc-service "$name" zap >/dev/null 2>&1 || true
+            install_file "$mode" "$work/unit" "$dest"
+            restart=true
+        else
+            cmp -s "$work/unit" "$dest" || return 0
+            if [ "$name" = sing-box ] && [ "$core_replaced" = true ]; then restart=true; fi
+        fi
     else
         install_file "$mode" "$work/unit" "$dest"
     fi
@@ -438,6 +449,8 @@ command="/usr/local/bin/singplane-agent"
 command_args="--config /etc/singplane-agent/config.json"
 supervisor="supervise-daemon"
 respawn_delay=5
+respawn_max=10
+respawn_period=600
 output_log="/var/log/singplane-agent.log"
 error_log="/var/log/singplane-agent.log"
 depend() { need net; }

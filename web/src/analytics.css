@@ -9,6 +9,8 @@
   margin: 0;
 }
 .segments.analytics-switch button { padding: 6px 10px; white-space: nowrap }
+
+/* ── Legacy grid helpers (retained for any secondary consumers) ── */
 .analytics-kpis {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -29,8 +31,497 @@
 .analytics-grid > *, .analytics-grid .panel { min-width: 0 }
 .analytics-dashboard .panel .card-head { margin-bottom: 12px }
 .insight-stack { display: grid; gap: 16px; align-content: start }
+
+/* ── 12-Column Windows-Tile Bento Grid ── */
+.bento-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+  margin-bottom: 18px;
+}
+.bento-tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  position: relative;
+  border-radius: 24px;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, opacity 0.18s ease;
+}
+.bento-tile > .kpi,
+.bento-tile > .panel,
+.bento-tile > .traffic-card {
+  flex: 1 1 auto;
+  height: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.bento-tile > .kpi {
+  justify-content: space-between;
+  padding: clamp(13px, 1.2vw, 18px);
+}
+.bento-tile > .kpi > div {
+  gap: 7px;
+  font-size: 12px;
+  min-width: 0;
+}
+.bento-tile > .kpi .kpi-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bento-tile > .kpi .tile {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  flex-shrink: 0;
+}
+.bento-tile > .kpi strong {
+  font-size: clamp(18px, 1.65vw, 27px);
+  line-height: 1.22;
+  margin: 10px 0 4px;
+  letter-spacing: -0.045em;
+}
+.bento-tile > .kpi small {
+  font-size: 11px;
+  line-height: 1.35;
+}
+.bento-tile .peak-card .peak-summary { margin-top: auto; padding-top: 12px }
+.bento-tile .panel > .share-pair { margin-top: auto }
+
+.bento-tile.span-2 { grid-column: span 2 }
+.bento-tile.span-3 { grid-column: span 3 }
+.bento-tile.span-4 { grid-column: span 4 }
+.bento-tile.span-5 { grid-column: span 5 }
+.bento-tile.span-6 { grid-column: span 6 }
+.bento-tile.span-7 { grid-column: span 7 }
+.bento-tile.span-8 { grid-column: span 8 }
+.bento-tile.span-12 { grid-column: span 12 }
+
+.bento-all-hidden {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--muted);
+}
+
+/* ── Featured Node Traffic Pool Card ── */
+.pool-card {
+  gap: 14px;
+}
+.pool-card .card-head {
+  margin-bottom: 0;
+}
+.pool-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pool-stats {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+}
+.pool-primary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-width: 0;
+}
+.pool-pct {
+  font-size: clamp(28px, 3vw, 40px);
+  line-height: 1.05;
+  letter-spacing: -0.055em;
+  font-weight: 700;
+  color: var(--ink);
+}
+.pool-pct.amber { color: var(--amber) }
+.pool-pct.red { color: var(--red) }
+.pool-usage-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.pool-usage-meta b {
+  color: var(--ink);
+  font-weight: 630;
+}
+.pool-usage-meta small {
+  font-size: 11px;
+}
+.pool-badges {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pool-stat-badge {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 8px 13px;
+  border-radius: 14px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  min-width: 112px;
+}
+.pool-stat-badge small {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.25;
+}
+.pool-stat-badge strong {
+  font-size: 15px;
+  letter-spacing: -0.03em;
+  margin-top: 2px;
+  color: var(--ink);
+}
+.pool-stat-badge strong.amber { color: var(--amber) }
+.pool-stat-badge strong.red { color: var(--red) }
+
+.pool-meter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.meter.pool-meter {
+  position: relative;
+  height: 10px;
+  margin: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 82%, transparent);
+  box-shadow: inset 0 1px 2px rgba(15, 20, 40, 0.08);
+  overflow: hidden;
+}
+:root[data-theme='dark'] .meter.pool-meter {
+  background: rgba(195, 187, 229, 0.14);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.32);
+}
+.meter.pool-meter i {
+  position: relative;
+  z-index: 1;
+  background: linear-gradient(90deg, #9f8ae6 0%, #6f57c9 60%, #5b7fe6 100%);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 42%, transparent);
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.meter.pool-meter.amber i {
+  background: linear-gradient(90deg, #e0b965 0%, #c8912a 100%);
+  box-shadow: 0 0 12px rgba(205, 162, 76, 0.42);
+}
+.meter.pool-meter.red i {
+  background: linear-gradient(90deg, #e38699 0%, #c44a66 100%);
+  box-shadow: 0 0 12px rgba(207, 113, 131, 0.48);
+}
+.pool-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--solid) 55%, transparent);
+  opacity: 0.7;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.pool-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+.bento-tile.span-6 .pool-mini-grid {
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+}
+.pool-mini-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+.pool-mini-chip:hover {
+  background: color-mix(in srgb, var(--accent-bg) 55%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+}
+.pool-chip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.pool-chip-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+}
+.pool-chip-name b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.pool-chip-pct {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.pool-chip-pct.amber { color: var(--amber) }
+.pool-chip-pct.red { color: var(--red) }
+.pool-mini-chip .meter {
+  margin: 0;
+  height: 4px;
+}
+.pool-chip-bytes {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pool-empty {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--hover);
+  border: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+.pool-empty svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.pool-empty small {
+  margin-top: 2px;
+  font-size: 11px;
+}
+
+/* ── Metro / Bento Layout Customizer Toolbar & Tile Controls ── */
+.layout-toolbar {
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  border-radius: 20px;
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--rim));
+  background: color-mix(in srgb, var(--accent-bg) 35%, var(--card));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.layout-toolbar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.layout-toolbar-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.layout-toolbar-info .tile {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+.layout-toolbar-info b {
+  display: block;
+  font-size: 14px;
+  line-height: 1.3;
+}
+.layout-toolbar-info small {
+  font-size: 12px;
+}
+.layout-toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hidden-tiles-tray {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.tray-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.hidden-tile-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--accent);
+  background: var(--card);
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--line));
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+.hidden-tile-chip:hover {
+  background: var(--accent-bg);
+  transform: translateY(-1px);
+}
+
+.bento-tile.is-editing {
+  cursor: grab;
+  padding: 6px;
+  border-radius: 26px;
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent-bg) 18%, transparent);
+}
+.bento-tile.is-editing:hover {
+  border-color: var(--accent);
+  box-shadow: 0 6px 24px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.bento-tile.is-editing > .kpi,
+.bento-tile.is-editing > .panel,
+.bento-tile.is-editing > .traffic-card {
+  border-radius: 20px;
+}
+.bento-tile.tile-dragging {
+  cursor: grabbing;
+  opacity: 0.48;
+  transform: scale(0.985);
+}
+.bento-tile.tile-dragover {
+  border-style: solid;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-bg) 42%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.tile-edit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 6px 8px;
+  user-select: none;
+}
+.tile-edit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.tile-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--muted);
+  min-width: 0;
+}
+.tile-drag-handle span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tile-drag-handle svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.tile-edit-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.tile-op-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.tile-op-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.tile-op-btn.danger:hover:not(:disabled) {
+  background: var(--red-bg);
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 35%, transparent);
+}
+.tile-span-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.bento-tile.span-2 .tile-edit-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+.bento-tile.span-2 .tile-span-pills {
+  justify-content: space-between;
+}
+.tile-span-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--muted);
+  background: var(--card);
+  border: 1px solid var(--line);
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.tile-span-pill:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.tile-span-pill.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+:root[data-theme='dark'] .tile-span-pill.active {
+  color: #181726;
+}
+
+/* ── Analytics Lists, Ranks, Breakdown, & Detail Drawers ── */
 .analytics-list { max-height: 355px; overflow-y: auto; padding: 3px; margin: -3px; scrollbar-width: thin }
-.analytics-list.user-list { max-height: 267px }
+.analytics-list.user-list { max-height: 290px }
 .analytics-rank {
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr);
@@ -96,15 +587,62 @@ button.analytics-rank:hover { background: var(--hover); border-radius: 9px }
 .detail-kpis .warning strong, .detail-kpis .warning small:last-child { color: var(--amber) }
 .endpoint-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)) }
 .detail-section-title { margin-bottom: 4px }
-.modal:has(.analytics-detail) { background: linear-gradient(150deg, var(--solid), color-mix(in srgb, var(--solid) 92%, transparent)); backdrop-filter: blur(18px) }
+.modal:has(.analytics-detail) { background: linear-gradient(150deg, var(--solid), color-mix(in srgb, var(--solid) 96%, transparent)); }
+
+/* ── Responsive Breakpoints ── */
+@media (max-width: 1200px) {
+  .bento-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .bento-tile.span-2 { grid-column: span 2 }
+  .bento-tile.span-3,
+  .bento-tile.span-4,
+  .bento-tile.span-5,
+  .bento-tile.span-6,
+  .bento-tile.span-7,
+  .bento-tile.span-8 { grid-column: span 3 }
+  .bento-tile.span-12 { grid-column: span 6 }
+  .bento-tile.span-2 .tile-edit-bar {
+    flex-direction: row;
+    align-items: center;
+  }
+}
 @media (max-width: 1100px) {
   .analytics-kpis { gap: 8px }
   .analytics-kpis .kpi > div { gap: 5px; font-size: 12px }
+}
+@media (max-width: 960px) {
+  .bento-tile.span-4,
+  .bento-tile.span-5,
+  .bento-tile.span-6,
+  .bento-tile.span-7,
+  .bento-tile.span-8,
+  .bento-tile.span-12 { grid-column: span 6 }
+  .bento-tile.is-kpi-tile.span-2,
+  .bento-tile.is-kpi-tile.span-3,
+  .bento-tile.is-kpi-tile.span-4 { grid-column: span 2 }
+  .bento-tile.is-kpi-tile.span-6 { grid-column: span 3 }
 }
 @media (max-width: 940px) and (min-width: 821px), (max-width: 720px) {
   .analytics-grid, .analytics-grid.primary-grid { grid-template-columns: minmax(0, 1fr) }
 }
 @media (max-width: 760px) {
+  .bento-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .bento-tile,
+  .bento-tile.span-2,
+  .bento-tile.span-3,
+  .bento-tile.span-4,
+  .bento-tile.span-5,
+  .bento-tile.span-6,
+  .bento-tile.span-7,
+  .bento-tile.span-8,
+  .bento-tile.span-12 { grid-column: span 2 }
+  .bento-tile.is-kpi-tile { grid-column: span 1 }
+  .pool-stat-badge { flex: 1 1 110px }
   .analytics-kpis { grid-template-columns: repeat(6, minmax(0, 1fr)) }
   .analytics-kpis > section { grid-column: span 2 }
   .analytics-kpis > section:nth-last-child(-n+2) { grid-column: span 3 }
@@ -116,6 +654,23 @@ button.analytics-rank:hover { background: var(--hover); border-radius: 9px }
   .detail-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .detail-kpis.endpoint-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)) }
   .detail-header .segments { margin-left: auto }
+}
+@media (max-width: 520px) {
+  .bento-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .bento-tile,
+  .bento-tile.is-kpi-tile,
+  .bento-tile.span-2,
+  .bento-tile.span-3,
+  .bento-tile.span-4,
+  .bento-tile.span-5,
+  .bento-tile.span-6,
+  .bento-tile.span-7,
+  .bento-tile.span-8,
+  .bento-tile.span-12 { grid-column: span 1 }
+  .pool-mini-grid { grid-template-columns: minmax(0, 1fr) }
 }
 @media (max-width: 430px) {
   .analytics-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)) }

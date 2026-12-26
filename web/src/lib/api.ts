@@ -79,6 +79,8 @@ export function previewMrs(draft: {
   expected_uid?: string
   global_config?: MRSConfig
   user_override?: UserMRSOverride
+  layer_override?: UserMRSOverride
+  layer_ids?: number[]
   mode?: MRSUserDetailResponse['mode']
   node_prefix?: string
   panel_domain?: string

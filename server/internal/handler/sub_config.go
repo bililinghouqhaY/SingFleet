@@ -20,6 +20,7 @@ func (a *API) subConfigRoutes(r chi.Router) {
 	r.Get("/users", wrap(a.subConfigUsers))
 	r.Get("/users/{id}", wrap(a.subConfigUser))
 	r.Put("/users/{id}", wrap(a.saveSubConfigUser))
+	a.layerRoutes(r, "sub")
 }
 
 func advanceGlobalSubRevision(ctx context.Context, tx *sql.Tx) (int64, error) {
@@ -154,6 +155,9 @@ func (a *API) subConfigUserRecords(r *http.Request, single bool) ([]db.Record, e
 	if err != nil {
 		return nil, err
 	}
+	if err := a.attachUserLayerIDs(r, items, "sub"); err != nil {
+		return nil, err
+	}
 	for _, item := range items {
 		if single {
 			if expected := r.URL.Query().Get("expected_uid"); expected != "" && expected != item["uid"] {
@@ -217,6 +221,7 @@ func (a *API) saveSubConfigUser(_ http.ResponseWriter, r *http.Request) (any, er
 		Mode              string                   `json:"mode"`
 		NodePrefix        string                   `json:"node_prefix"`
 		Override          *service.UserMRSOverride `json:"override"`
+		LayerIDs          *[]int64                 `json:"layer_ids"`
 	}
 	if err := decode(r, &b); err != nil {
 		return nil, err
@@ -244,8 +249,13 @@ func (a *API) saveSubConfigUser(_ http.ResponseWriter, r *http.Request) (any, er
 	if b.ExpectedUpdatedAt != nil && *b.ExpectedUpdatedAt != updated {
 		return nil, apiError{409, "Standard subscription configuration has changed"}
 	}
-	if err = service.ValidateSubPublication(ctx, tx, service.MRSPreviewRequest{UserID: id, UserOverride: b.Override, Mode: b.Mode, NodePrefix: &b.NodePrefix}); err != nil {
+	if err = service.ValidateSubPublication(ctx, tx, service.MRSPreviewRequest{UserID: id, UserOverride: b.Override, LayerIDs: b.LayerIDs, Mode: b.Mode, NodePrefix: &b.NodePrefix}); err != nil {
 		return nil, previewError(err)
+	}
+	if b.LayerIDs != nil {
+		if err = service.ReplaceUserMRSLayers(ctx, tx, "sub", id, *b.LayerIDs); err != nil {
+			return nil, layerError(err)
+		}
 	}
 	b.Override.Normalize()
 	data, err := json.Marshal(b.Override)

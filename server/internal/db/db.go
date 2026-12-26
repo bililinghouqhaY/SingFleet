@@ -68,6 +68,9 @@ var Defaults = map[string]string{
 	"active_ip_window_minutes": "10", "active_ip_limit": "4",
 	"token_bruteforce_window_minutes": "10", "token_bruteforce_threshold": "25",
 	"auto_ban_minutes": "30", "hourly_traffic_spike_gb": "30",
+	"ui_site_name": "SingPlane", "ui_site_subtitle": "网络控制台",
+	"ui_theme_accent": "", "ui_site_icon": "layers", "ui_dashboard_layout": "",
+	"reality_allow_legacy_short_id": "true",
 }
 
 func Token() string {
@@ -76,6 +79,80 @@ func Token() string {
 		panic(err)
 	}
 	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func RealityShortID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func ValidRealityShortID(s string) bool {
+	if len(s) < 2 || len(s) > 16 || len(s)%2 != 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func FreshRealityShortID(ctx context.Context, tx *sql.Tx) (string, error) {
+	for {
+		sid := RealityShortID()
+		var used bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE lower(reality_short_id)=?1)
+			OR EXISTS(SELECT 1 FROM endpoints WHERE lower(reality_short_id)=?1)`, sid).Scan(&used)
+		if err != nil {
+			return "", err
+		}
+		if !used {
+			return sid, nil
+		}
+	}
+}
+
+func FreshUUID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	b[6] = b[6]&15 | 64
+	b[8] = b[8]&63 | 128
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func freshProxyUUID(ctx context.Context, tx *sql.Tx) (string, error) {
+	for {
+		u := FreshUUID()
+		var used bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE proxy_uuid=?)", u).Scan(&used); err != nil {
+			return "", err
+		}
+		if !used {
+			return u, nil
+		}
+	}
+}
+
+func RotateProxyCredentials(ctx context.Context, tx *sql.Tx, id any) error {
+	proxyUUID, err := freshProxyUUID(ctx, tx)
+	if err != nil {
+		return err
+	}
+	shortID, err := FreshRealityShortID(ctx, tx)
+	if err != nil {
+		return err
+	}
+	var updatedID int64
+	return tx.QueryRowContext(ctx,
+		"UPDATE users SET proxy_uuid=?,hy2_password=?,anytls_password=?,reality_short_id=?,updated_at=unixepoch() WHERE id=? RETURNING id",
+		proxyUUID, Token(), Token(), shortID, id).Scan(&updatedID)
 }
 
 var ErrUserIdentityChanged = errors.New("user identity has changed")
@@ -167,6 +244,27 @@ func initialize(conn *sql.DB, dir string, output io.Writer) error {
 		return err
 	}
 	defer tx.Rollback()
+	var hasUsersTable bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='users')").Scan(&hasUsersTable); err != nil {
+		return err
+	}
+	if hasUsersTable {
+		for _, field := range []string{"init_password_hash TEXT NOT NULL DEFAULT ''", "init_password_expires_at INTEGER NOT NULL DEFAULT 0", "must_enroll_passkey INTEGER NOT NULL DEFAULT 0", "mrs_token TEXT NOT NULL DEFAULT ''", "anytls_password TEXT NOT NULL DEFAULT ''", "reality_short_id TEXT NOT NULL DEFAULT ''"} {
+			column, _, _ := strings.Cut(field, " ")
+			if _, err := tx.Exec("ALTER TABLE users ADD COLUMN " + field); err != nil && !strings.Contains(err.Error(), "duplicate column name: "+column) {
+				return err
+			}
+		}
+		if _, err := tx.Exec("DROP INDEX IF EXISTS idx_users_reality_short_id"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE users SET reality_short_id=lower(trim(reality_short_id)) WHERE reality_short_id!=lower(trim(reality_short_id))"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE users SET mrs_token='' WHERE mrs_token<>'' AND mrs_token IN (SELECT sub_token FROM users)"); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.Exec(schema); err != nil {
 		return err
 	}
@@ -210,13 +308,25 @@ func initialize(conn *sql.DB, dir string, output io.Writer) error {
 			return err
 		}
 	}
-	for _, field := range []string{"init_password_hash TEXT NOT NULL DEFAULT ''", "init_password_expires_at INTEGER NOT NULL DEFAULT 0", "must_enroll_passkey INTEGER NOT NULL DEFAULT 0", "mrs_token TEXT NOT NULL DEFAULT ''", "anytls_password TEXT NOT NULL DEFAULT ''"} {
+	for _, field := range []string{"init_password_hash TEXT NOT NULL DEFAULT ''", "init_password_expires_at INTEGER NOT NULL DEFAULT 0", "must_enroll_passkey INTEGER NOT NULL DEFAULT 0", "mrs_token TEXT NOT NULL DEFAULT ''", "anytls_password TEXT NOT NULL DEFAULT ''", "reality_short_id TEXT NOT NULL DEFAULT ''"} {
 		column, _, _ := strings.Cut(field, " ")
 		if _, err := tx.Exec("ALTER TABLE users ADD COLUMN " + field); err != nil && !strings.Contains(err.Error(), "duplicate column name: "+column) {
 			return err
 		}
 	}
+	if _, err := tx.Exec("DROP INDEX IF EXISTS idx_users_reality_short_id"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE users SET reality_short_id=lower(trim(reality_short_id)) WHERE reality_short_id!=lower(trim(reality_short_id))"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE endpoints SET reality_short_id=lower(trim(reality_short_id)) WHERE reality_short_id!=lower(trim(reality_short_id))"); err != nil {
+		return err
+	}
 	if _, err := tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_anytls_password ON users(anytls_password) WHERE anytls_password <> ''"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_reality_short_id_lower ON users(lower(reality_short_id)) WHERE reality_short_id <> ''"); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("UPDATE users SET mrs_token='' WHERE mrs_token<>'' AND mrs_token IN (SELECT sub_token FROM users)"); err != nil {
@@ -244,6 +354,19 @@ func initialize(conn *sql.DB, dir string, output io.Writer) error {
 			return err
 		}
 	}
+	missingShortID, err := Rows(ctx, tx, "SELECT id FROM users WHERE reality_short_id=''")
+	if err != nil {
+		return err
+	}
+	for _, row := range missingShortID {
+		sid, err := FreshRealityShortID(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE users SET reality_short_id=? WHERE id=?", sid, row["id"]); err != nil {
+			return err
+		}
+	}
 	for k, v := range Defaults {
 		if _, err = tx.Exec("INSERT OR IGNORE INTO system_settings VALUES(?,?)", k, v); err != nil {
 			return err
@@ -254,6 +377,11 @@ func initialize(conn *sql.DB, dir string, output io.Writer) error {
 	}
 	if _, err := tx.Exec("ALTER TABLE admins ADD COLUMN auth_revision INTEGER NOT NULL DEFAULT 0"); err != nil && !strings.Contains(err.Error(), "duplicate column name: auth_revision") {
 		return err
+	}
+	for _, table := range []string{"security_events", "ip_bans", "subscription_access_logs"} {
+		if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN ip_raw TEXT NOT NULL DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			return err
+		}
 	}
 	if _, err := tx.Exec(`CREATE TRIGGER IF NOT EXISTS admin_recovery_revision AFTER UPDATE OF recovery_token_hash ON admins
 	WHEN NEW.recovery_token_hash!=OLD.recovery_token_hash BEGIN

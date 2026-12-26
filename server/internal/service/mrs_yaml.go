@@ -1,6 +1,8 @@
 package service
 
 import (
+	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -395,7 +398,7 @@ func ParseClashTemplate(raw string) (map[string]any, error) {
 	return doc, err
 }
 
-func validateClientURL(raw string, allowEmpty, allowHTTP bool) error {
+func validateClientURL(raw string, allowEmpty, allowHTTP, allowPrivate bool) error {
 	if raw == "" {
 		if allowEmpty {
 			return nil
@@ -422,7 +425,13 @@ func validateClientURL(raw string, allowEmpty, allowHTTP bool) error {
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ip = ip.Unmap()
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+			if allowPrivate {
+				return errors.New("cannot target loopback or link-local IP addresses")
+			}
+			return errors.New("cannot target private, loopback or link-local IP addresses")
+		}
+		if !allowPrivate && ip.IsPrivate() {
 			return errors.New("cannot target private, loopback or link-local IP addresses")
 		}
 	}
@@ -430,11 +439,15 @@ func validateClientURL(raw string, allowEmpty, allowHTTP bool) error {
 }
 
 func validateClientHTTPSURL(raw string, allowEmpty bool) error {
-	return validateClientURL(raw, allowEmpty, false)
+	return validateClientURL(raw, allowEmpty, false, false)
 }
 
 func validateClientProbeURL(raw string, allowEmpty bool) error {
-	return validateClientURL(raw, allowEmpty, true)
+	return validateClientURL(raw, allowEmpty, true, false)
+}
+
+func validateGroupProbeURL(raw string, allowEmpty bool) error {
+	return validateClientURL(raw, allowEmpty, true, true)
 }
 
 func validateProviders(proxy []MRSProxyProvider, rules []MRSRuleProvider) error {
@@ -456,7 +469,7 @@ func validateProviders(proxy []MRSProxyProvider, rules []MRSRuleProvider) error 
 
 func validateGroupURLs(groups []MRSProxyGroup) error {
 	for _, g := range groups {
-		if err := validateClientProbeURL(g.URL, true); err != nil {
+		if err := validateGroupProbeURL(g.URL, true); err != nil {
 			return fmt.Errorf("proxy group %q url %w", g.Name, err)
 		}
 	}
@@ -498,6 +511,14 @@ func (r MRSPreviewRequest) validateDrafts() error {
 			return err
 		}
 		configs = append(configs, o.CustomConfig)
+	}
+	if o := r.LayerOverride; o != nil {
+		if err := o.checkLimits(); err != nil {
+			return err
+		}
+		if err := check(o.ProxyProviders, o.ExtraRuleProviders, o.CustomProxies, o.ExtraGroups); err != nil {
+			return err
+		}
 	}
 	for _, c := range configs {
 		if c != nil {
@@ -718,4 +739,476 @@ func mrsDocument(c MRSConfig, providerURL string, redact bool) (map[string]any, 
 	var doc map[string]any
 	err := n.Decode(&doc)
 	return doc, err
+}
+
+type dnsPolicyKeyRank struct {
+	tier      int // 0 = exact hostname, 1 = domain wildcard, 2 = broad rule/geosite/catch-all
+	labels    int // more labels = more specific (descending within tier 1)
+	suffixLen int // longer suffix = more specific (descending within tier 1)
+	subTier   int // within tier 1: 0 = internal wildcard, 1 = single-level (*.) , 2 = subdomain (.), 3 = root+subdomain (+.)
+	lower     string
+}
+
+func classifySingleDNSPolicyAtom(raw string) dnsPolicyKeyRank {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || s == "*" || s == "+" || s == "." || s == "+." || s == "*." || s == "**" || strings.Contains(s, ":") {
+		return dnsPolicyKeyRank{tier: 2, lower: s}
+	}
+	// Wildcard domain prefixes: "*." (single-level), "." (subdomain), "+." (domain + subdomains)
+	for _, pref := range []struct {
+		p       string
+		subTier int
+	}{
+		{"*.", 1},
+		{".", 2},
+		{"+.", 3},
+	} {
+		if rest, ok := strings.CutPrefix(s, pref.p); ok {
+			rest = strings.TrimSuffix(rest, ".")
+			if rest == "" || rest == "*" || rest == "+" {
+				return dnsPolicyKeyRank{tier: 2, lower: s}
+			}
+			return dnsPolicyKeyRank{
+				tier:      1,
+				labels:    strings.Count(rest, ".") + 1,
+				suffixLen: len(rest),
+				subTier:   pref.subTier,
+				lower:     s,
+			}
+		}
+	}
+	if strings.ContainsAny(s, "*+") {
+		trimmed := strings.TrimSuffix(s, ".")
+		return dnsPolicyKeyRank{
+			tier:      1,
+			labels:    strings.Count(trimmed, ".") + 1,
+			suffixLen: len(trimmed),
+			subTier:   0,
+			lower:     s,
+		}
+	}
+	trimmed := strings.TrimSuffix(s, ".")
+	return dnsPolicyKeyRank{
+		tier:      0,
+		labels:    strings.Count(trimmed, ".") + 1,
+		suffixLen: len(trimmed),
+		lower:     s,
+	}
+}
+
+func classifyDNSPolicyKey(key string) dnsPolicyKeyRank {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	// Keys containing ":" such as "GEOSITE:cn,apple-cn,microsoft,private" or "rule-set:a,b"
+	// are always broad matcher expressions regardless of embedded commas.
+	if strings.Contains(lower, ":") {
+		return dnsPolicyKeyRank{tier: 2, lower: lower}
+	}
+	parts := strings.Split(lower, ",")
+	rank := classifySingleDNSPolicyAtom(parts[0])
+	for _, part := range parts[1:] {
+		r := classifySingleDNSPolicyAtom(part)
+		if r.tier > rank.tier {
+			rank = r
+		} else if r.tier == rank.tier && r.tier == 1 {
+			if r.labels < rank.labels || (r.labels == rank.labels && r.subTier > rank.subTier) {
+				rank = r
+			}
+		}
+	}
+	rank.lower = lower
+	return rank
+}
+
+func compareDNSPolicyKey(a, b string) int {
+	ra, rb := classifyDNSPolicyKey(a), classifyDNSPolicyKey(b)
+	if c := cmp.Compare(ra.tier, rb.tier); c != 0 {
+		return c
+	}
+	if ra.tier == 1 {
+		if c := cmp.Compare(rb.labels, ra.labels); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(rb.suffixLen, ra.suffixLen); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(ra.subTier, rb.subTier); c != 0 {
+			return c
+		}
+	}
+	if c := cmp.Compare(ra.lower, rb.lower); c != 0 {
+		return c
+	}
+	return cmp.Compare(a, b)
+}
+
+func sortDNSPolicyMappingNode(n *yaml.Node) {
+	if n == nil || n.Kind != yaml.MappingNode || len(n.Content) <= 2 {
+		return
+	}
+	type pair struct {
+		k, v *yaml.Node
+	}
+	pairs := make([]pair, 0, len(n.Content)/2)
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		pairs = append(pairs, pair{k: n.Content[i], v: n.Content[i+1]})
+	}
+	slices.SortStableFunc(pairs, func(a, b pair) int {
+		return compareDNSPolicyKey(a.k.Value, b.k.Value)
+	})
+	for i, p := range pairs {
+		n.Content[2*i] = p.k
+		n.Content[2*i+1] = p.v
+	}
+}
+
+func findMappingValue(m *yaml.Node, key string) *yaml.Node {
+	if m == nil {
+		return nil
+	}
+	if m.Kind == yaml.DocumentNode && len(m.Content) > 0 {
+		m = m.Content[0]
+	}
+	if m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func sortMappingByOrder(m *yaml.Node, order []string) {
+	if m == nil || m.Kind != yaml.MappingNode || len(m.Content) <= 2 {
+		return
+	}
+	rank := make(map[string]int, len(order))
+	for i, k := range order {
+		rank[k] = i
+	}
+	type pair struct {
+		k, v *yaml.Node
+	}
+	pairs := make([]pair, 0, len(m.Content)/2)
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		pairs = append(pairs, pair{k: m.Content[i], v: m.Content[i+1]})
+	}
+	slices.SortStableFunc(pairs, func(a, b pair) int {
+		ra, oka := rank[a.k.Value]
+		rb, okb := rank[b.k.Value]
+		if oka && okb {
+			return cmp.Compare(ra, rb)
+		}
+		if oka {
+			return -1
+		}
+		if okb {
+			return 1
+		}
+		return cmp.Compare(a.k.Value, b.k.Value)
+	})
+	for i, p := range pairs {
+		m.Content[2*i] = p.k
+		m.Content[2*i+1] = p.v
+	}
+}
+
+func dropEmptyMappingKeys(m *yaml.Node, keys ...string) {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return
+	}
+	drop := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		drop[k] = true
+	}
+	out := make([]*yaml.Node, 0, len(m.Content))
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k, v := m.Content[i], m.Content[i+1]
+		if drop[k.Value] && v.Kind == yaml.MappingNode && len(v.Content) == 0 {
+			continue
+		}
+		out = append(out, k, v)
+	}
+	m.Content = out
+}
+
+func setFlowStyleIfScalarList(seq *yaml.Node, maxItems, maxBytes int) {
+	if seq == nil || seq.Kind != yaml.SequenceNode || len(seq.Content) == 0 || len(seq.Content) > maxItems {
+		return
+	}
+	total := 2
+	for _, item := range seq.Content {
+		if item.Kind != yaml.ScalarNode {
+			return
+		}
+		total += len(item.Value) + 2
+		if total > maxBytes {
+			return
+		}
+	}
+	seq.Style = yaml.FlowStyle
+}
+
+var (
+	mihomoTopLevelOrder = []string{
+		"proxy-providers",
+		"proxies",
+		"mixed-port",
+		"port",
+		"socks-port",
+		"allow-lan",
+		"bind-address",
+		"mode",
+		"log-level",
+		"ipv6",
+		"unified-delay",
+		"tcp-concurrent",
+		"find-process-mode",
+		"keep-alive-interval",
+		"global-client-fingerprint",
+		"external-controller",
+		"secret",
+		"geodata-mode",
+		"geox-url",
+		"ntp",
+		"profile",
+		"sniffer",
+		"dns",
+		"hosts",
+		"proxy-groups",
+		"rules",
+		"rule-providers",
+	}
+	mihomoProxyProviderOrder = []string{
+		"type", "url", "interval", "proxy", "health-check", "override",
+	}
+	mihomoHealthCheckOrder = []string{
+		"enable", "url", "interval",
+	}
+	mihomoProxyOrder = []string{
+		"name", "type", "server", "port",
+		"uuid", "password", "alterId", "cipher",
+		"udp", "tls", "sni", "servername", "alpn",
+		"skip-cert-verify", "fingerprint", "client-fingerprint",
+		"flow", "network", "ws-opts", "reality-opts",
+		"obfs", "obfs-password", "up", "down",
+		"ip-version", "bbr-profile",
+	}
+	mihomoGeoxOrder    = []string{"mmdb", "geosite", "geoip"}
+	mihomoNTPOrder     = []string{"enable", "server", "port", "interval", "write-to-system"}
+	mihomoProfileOrder = []string{"store-selected", "store-fake-ip"}
+	mihomoSnifferOrder = []string{"enable", "sniff", "skip-domain"}
+	mihomoSniffProto   = []string{"HTTP", "TLS", "QUIC"}
+	mihomoDNSOrder     = []string{
+		"enable",
+		"ipv6",
+		"listen",
+		"enhanced-mode",
+		"fake-ip-range",
+		"fake-ip-range6",
+		"fake-ip-filter-mode",
+		"fake-ip-filter",
+		"default-nameserver",
+		"proxy-server-nameserver",
+		"proxy-server-nameserver-policy",
+		"nameserver-policy",
+		"nameserver",
+		"direct-nameserver",
+	}
+	mihomoProxyGroupOrder = []string{
+		"name", "type", "hidden",
+		"include-all", "include-all-proxies",
+		"use", "proxies",
+		"exclude-type", "filter", "exclude-filter",
+		"url", "expected-status", "timeout", "interval", "tolerance",
+	}
+	mihomoRuleProviderOrder = []string{
+		"type", "behavior", "format", "interval", "url",
+	}
+	mihomoBlankBeforeTopKey = map[string]bool{
+		"proxies":        true,
+		"mixed-port":     true,
+		"geox-url":       true,
+		"ntp":            true,
+		"profile":        true,
+		"sniffer":        true,
+		"dns":            true,
+		"hosts":          true,
+		"proxy-groups":   true,
+		"rules":          true,
+		"rule-providers": true,
+	}
+	mihomoBasicScalarKeys = map[string]bool{
+		"mixed-port":                true,
+		"port":                      true,
+		"socks-port":                true,
+		"allow-lan":                 true,
+		"bind-address":              true,
+		"mode":                      true,
+		"log-level":                 true,
+		"ipv6":                      true,
+		"unified-delay":             true,
+		"tcp-concurrent":            true,
+		"find-process-mode":         true,
+		"keep-alive-interval":       true,
+		"global-client-fingerprint": true,
+		"external-controller":       true,
+		"secret":                    true,
+		"geodata-mode":              true,
+	}
+)
+
+func formatMihomoYAMLNode(root *yaml.Node) {
+	if root == nil {
+		return
+	}
+	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
+		root = root.Content[0]
+	}
+	if root.Kind != yaml.MappingNode {
+		return
+	}
+	dropEmptyMappingKeys(root, "proxy-providers", "hosts", "rule-providers")
+	sortMappingByOrder(root, mihomoTopLevelOrder)
+
+	if pp := findMappingValue(root, "proxy-providers"); pp != nil && pp.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(pp.Content); i += 2 {
+			p := pp.Content[i+1]
+			sortMappingByOrder(p, mihomoProxyProviderOrder)
+			if hc := findMappingValue(p, "health-check"); hc != nil && hc.Kind == yaml.MappingNode {
+				sortMappingByOrder(hc, mihomoHealthCheckOrder)
+				hc.Style = yaml.FlowStyle
+			}
+		}
+	}
+	if proxies := findMappingValue(root, "proxies"); proxies != nil && proxies.Kind == yaml.SequenceNode {
+		for _, p := range proxies.Content {
+			sortMappingByOrder(p, mihomoProxyOrder)
+			setFlowStyleIfScalarList(findMappingValue(p, "alpn"), 8, 64)
+		}
+	}
+	if geox := findMappingValue(root, "geox-url"); geox != nil {
+		sortMappingByOrder(geox, mihomoGeoxOrder)
+	}
+	if ntp := findMappingValue(root, "ntp"); ntp != nil {
+		sortMappingByOrder(ntp, mihomoNTPOrder)
+	}
+	if prof := findMappingValue(root, "profile"); prof != nil {
+		sortMappingByOrder(prof, mihomoProfileOrder)
+	}
+	if sniffer := findMappingValue(root, "sniffer"); sniffer != nil {
+		sortMappingByOrder(sniffer, mihomoSnifferOrder)
+		if sniff := findMappingValue(sniffer, "sniff"); sniff != nil && sniff.Kind == yaml.MappingNode {
+			sortMappingByOrder(sniff, mihomoSniffProto)
+			for i := 0; i+1 < len(sniff.Content); i += 2 {
+				setFlowStyleIfScalarList(findMappingValue(sniff.Content[i+1], "ports"), 8, 64)
+			}
+		}
+	}
+	if dnsNode := findMappingValue(root, "dns"); dnsNode != nil {
+		sortMappingByOrder(dnsNode, mihomoDNSOrder)
+		sortDNSPolicyMappingNode(findMappingValue(dnsNode, "nameserver-policy"))
+		sortDNSPolicyMappingNode(findMappingValue(dnsNode, "proxy-server-nameserver-policy"))
+	}
+	if groups := findMappingValue(root, "proxy-groups"); groups != nil && groups.Kind == yaml.SequenceNode {
+		for _, g := range groups.Content {
+			sortMappingByOrder(g, mihomoProxyGroupOrder)
+			setFlowStyleIfScalarList(findMappingValue(g, "use"), 8, 72)
+			setFlowStyleIfScalarList(findMappingValue(g, "proxies"), 24, 180)
+		}
+	}
+	if rp := findMappingValue(root, "rule-providers"); rp != nil && rp.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(rp.Content); i += 2 {
+			sortMappingByOrder(rp.Content[i+1], mihomoRuleProviderOrder)
+		}
+	}
+}
+
+func addReadableSectionSpacing(raw []byte) []byte {
+	lines := strings.Split(string(raw), "\n")
+	out := make([]string, 0, len(lines)+32)
+	section := ""
+	inBasicBlock := false
+	seenGroupInSection := false
+	for i, line := range lines {
+		isTopKey := len(line) > 0 && line[0] != ' ' && line[0] != '-' && line[0] != '#'
+		if isTopKey {
+			key, _, _ := strings.Cut(line, ":")
+			key = strings.Trim(key, `"'`)
+			isBasic := mihomoBasicScalarKeys[key]
+			if i > 0 {
+				if mihomoBlankBeforeTopKey[key] || (isBasic && !inBasicBlock) {
+					if len(out) > 0 && out[len(out)-1] != "" {
+						out = append(out, "")
+					}
+				}
+			}
+			section = key
+			inBasicBlock = isBasic
+			seenGroupInSection = false
+		} else if section == "proxy-groups" && strings.HasPrefix(line, "  - ") {
+			if seenGroupInSection && len(out) > 0 && out[len(out)-1] != "" {
+				out = append(out, "")
+			}
+			seenGroupInSection = true
+		}
+		out = append(out, line)
+	}
+	return []byte(strings.Join(out, "\n"))
+}
+
+// unescapeYAMLAstralUnicode restores raw UTF-8 emoji/flags (U+10000..U+10FFFF)
+// that gopkg.in/yaml.v3 escapes as \U000XXXXX inside double-quoted strings.
+func unescapeYAMLAstralUnicode(s string) string {
+	if !strings.Contains(s, `\U000`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\\' && i+10 <= len(s) && s[i+1] == 'U' {
+			// Skip escaped literal backslashes (odd count before this backslash).
+			bs := 0
+			for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+				bs++
+			}
+			if bs%2 == 0 {
+				if v, err := strconv.ParseUint(s[i+2:i+10], 16, 32); err == nil {
+					r := rune(v)
+					if r >= 0x10000 && r <= 0x10FFFF && utf8.ValidRune(r) {
+						b.WriteRune(r)
+						i += 10
+						continue
+					}
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+// marshalMihomoYAML serializes a Mihomo document in a clean, human-readable SingPlane layout
+// (2-space indent, logical section & field ordering, compact inline lists, blank lines between sections
+// and proxy-groups, raw UTF-8 emoji, and specificity-first key ordering in dns.*nameserver-policy so
+// exact hosts like sub.example.com are always emitted before wildcard suffixes (+.) and broad rules).
+func marshalMihomoYAML(doc map[string]any) ([]byte, error) {
+	var node yaml.Node
+	if err := node.Encode(doc); err != nil {
+		return nil, err
+	}
+	formatMihomoYAMLNode(&node)
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&node); err != nil {
+		enc.Close()
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return addReadableSectionSpacing([]byte(unescapeYAMLAstralUnicode(buf.String()))), nil
 }

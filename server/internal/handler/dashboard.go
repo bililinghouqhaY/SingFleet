@@ -67,6 +67,76 @@ const regionBreakdown = `SELECT p.region,coalesce(sum(t.up_bytes+t.down_bytes),0
 	LEFT JOIN traffic_hourly t ON t.endpoint_id=e.id AND t.hour_ts>=? AND t.hour_ts<? AND (t.up_bytes>0 OR t.down_bytes>0)
 	WHERE e.enabled<>0 OR t.endpoint_id IS NOT NULL GROUP BY p.region ORDER BY total_bytes DESC,p.region`
 
+const nodeTrafficPoolQuery = `SELECT id, code, name, region, status, traffic_used_bytes, traffic_quota_bytes,
+	coalesce(100.0*traffic_used_bytes/nullif(traffic_quota_bytes,0), 0) AS used_percent
+FROM nodes
+WHERE retiring_at=0
+ORDER BY used_percent DESC, traffic_used_bytes DESC, id`
+
+func (s analyticsRead) nodeTrafficPool() (db.Record, error) {
+	rows, err := s.tx.QueryContext(s.ctx, nodeTrafficPoolQuery)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var (
+		usedBytes, totalQuotaBytes, allNodesUsedBytes int64
+		quotaNodes, unlimitedNodes                    int64
+		warningNodes, criticalNodes                   int64
+	)
+	topNodes := []db.Record{}
+	for rows.Next() {
+		var (
+			id, used, quota            int64
+			code, name, region, status string
+			usedPct                    float64
+		)
+		if err := rows.Scan(&id, &code, &name, &region, &status, &used, &quota, &usedPct); err != nil {
+			return nil, err
+		}
+		allNodesUsedBytes += used
+		if quota > 0 {
+			quotaNodes++
+			usedBytes += used
+			totalQuotaBytes += quota
+			if status == "paused_quota" || usedPct >= 98 {
+				criticalNodes++
+			} else if usedPct >= 80 {
+				warningNodes++
+			}
+			if len(topNodes) < 6 {
+				topNodes = append(topNodes, db.Record{
+					"id":           id,
+					"code":         code,
+					"name":         name,
+					"region":       region,
+					"status":       status,
+					"used_bytes":   used,
+					"quota_bytes":  quota,
+					"used_percent": usedPct,
+				})
+			}
+		} else {
+			unlimitedNodes++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return db.Record{
+		"used_bytes":           usedBytes,
+		"total_quota_bytes":    totalQuotaBytes,
+		"remaining_bytes":      max(totalQuotaBytes-usedBytes, int64(0)),
+		"used_percent":         share(usedBytes, totalQuotaBytes),
+		"all_nodes_used_bytes": allNodesUsedBytes,
+		"quota_nodes":          quotaNodes,
+		"unlimited_nodes":      unlimitedNodes,
+		"warning_nodes":        warningNodes,
+		"critical_nodes":       criticalNodes,
+		"top_nodes":            topNodes,
+	}, nil
+}
+
 // Reuse the endpoint totals for additive breakdowns. Region and node user
 // counts require separate distinct-user aggregates across their endpoints.
 type endpointGroups map[string]struct{ bytes, count int64 }
@@ -133,6 +203,10 @@ func (a *API) dashboard(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	pool, err := s.nodeTrafficPool()
+	if err != nil {
+		return nil, err
+	}
 	if err := s.tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -167,5 +241,6 @@ func (a *API) dashboard(_ http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	return db.Record{"range": s.label, "bucket_seconds": s.step, "summary": summary, "hourly_traffic": history.buckets,
 		"top_users": users, "hot_endpoints": endpoints, "hot_nodes": nodes, "region_breakdown": regions,
-		"protocol_breakdown": protocols.rows("protocol", total), "route_breakdown": routes.rows("kind", total), "peak_hours": history.hours, "node_alerts": alerts}, nil
+		"protocol_breakdown": protocols.rows("protocol", total), "route_breakdown": routes.rows("kind", total), "peak_hours": history.hours, "node_alerts": alerts,
+		"node_traffic_pool": pool}, nil
 }

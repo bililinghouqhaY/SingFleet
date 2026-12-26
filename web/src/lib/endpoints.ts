@@ -192,7 +192,15 @@ export const endpointDefaults = (): EndpointFields => ({
   sort_order: 100,
   enabled: true,
 })
-export function endpointBody(row: Omit<EndpointFields, keyof RelayFields> & RelayFields): EndpointFields {
+type BandwidthField = 'hy2_up_mbps' | 'hy2_down_mbps'
+type EndpointForm = Omit<EndpointFields, BandwidthField> &
+  Record<BandwidthField, number | '' | null | undefined>
+
+export function endpointForm(row: EndpointFields): EndpointForm {
+  return { ...row, hy2_up_mbps: row.hy2_up_mbps || '', hy2_down_mbps: row.hy2_down_mbps || '' }
+}
+
+export function endpointBody(row: Omit<EndpointForm, keyof RelayFields> & RelayFields): EndpointFields {
   const allowed = Object.keys(endpointDefaults()) as (keyof EndpointFields)[]
   const body = Object.fromEntries(
     allowed.map((key) => [key, row[key]]),
@@ -206,9 +214,18 @@ export function endpointBody(row: Omit<EndpointFields, keyof RelayFields> & Rela
   ] as const) {
     body[key] = Boolean(body[key])
   }
+  body.hy2_up_mbps = Number(row.hy2_up_mbps ?? 0)
+  body.hy2_down_mbps = Number(row.hy2_down_mbps ?? 0)
   return Object.assign(body, normalizedRelay(row))
 }
-export function endpointSaveBody(row: EndpointFields) {
+
+export function endpointBandwidthError(row: Pick<EndpointFields, BandwidthField>) {
+  if ([row.hy2_up_mbps, row.hy2_down_mbps].some(value => !Number.isInteger(value) || value < 0))
+    return '上行和下行带宽必须为非负整数，可留空'
+  return ''
+}
+
+export function endpointSaveBody(row: EndpointForm) {
   const f = endpointBody(row)
   if (f.protocol !== 'vless')
     Object.assign(f, {
@@ -225,13 +242,17 @@ export function endpointSaveBody(row: EndpointFields) {
       tls_alpn: '',
       skip_cert_verify: false,
     })
-  if (f.protocol !== 'hysteria2')
+  if (f.protocol === 'hysteria2') {
+    f.hy2_obfs = f.hy2_obfs.trim()
+    if (!f.hy2_obfs) f.hy2_obfs_password = ''
+  } else {
     Object.assign(f, {
       hy2_obfs: '',
       hy2_obfs_password: '',
       hy2_up_mbps: 0,
       hy2_down_mbps: 0,
     })
+  }
   if (f.protocol !== 'anytls') f.anytls_padding_scheme = ''
   return f
 }

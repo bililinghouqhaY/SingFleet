@@ -152,6 +152,7 @@ func New(d *sql.DB, c config.Config) (http.Handler, error) {
 	r.Use(securityHeaders, middleware.Recoverer, a.ipBanFilter, requestBodyLimit, a.rateLimits)
 	r.NotFound(jsonNotFound)
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("OK\n")) })
+	r.Get("/api/v1/ui-appearance", wrap(a.uiAppearance))
 	r.Post("/api/v1/agent/sync", wrap(a.sync))
 	r.Route("/api/v1/auth", func(r chi.Router) {
 		r = r.With(checkOrigin(c.RPOrigins))

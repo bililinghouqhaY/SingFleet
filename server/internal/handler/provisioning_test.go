@@ -255,7 +255,7 @@ func TestAdminRolloutAndInstall(t *testing.T) {
 }
 
 func TestInstallCommandOriginAndExecution(t *testing.T) {
-	c, _, recovery := setup(t)
+	c, conn, recovery := setup(t)
 	login(c, recovery)
 	const route = "/api/v1/admin/nodes/1/install-cmd"
 	const token = "test'bearer"
@@ -268,6 +268,16 @@ func TestInstallCommandOriginAndExecution(t *testing.T) {
 	c.call("PUT", "/api/v1/admin/settings", `{"sub_domain":"dist.example"}`, 200)
 	if !strings.Contains(command(), "https://dist.example/install-agent.sh") {
 		t.Fatal("missing configured subscription origin")
+	}
+	if strings.Contains(command(), "--ota-public-key") {
+		t.Fatal("unexpected --ota-public-key when unset")
+	}
+	const otaPub = "80adb9d2a655b05a8c9792d10113878d29a452fc3efdaa7572d9ea0eb70b3af7"
+	if _, err := conn.Exec(`INSERT INTO system_settings(key,value) VALUES('agent_ota_public_key',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, otaPub); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(command(), "--ota-public-key '"+otaPub+"'") {
+		t.Fatal("missing --ota-public-key in generated install command")
 	}
 	for _, raw := range []string{"https://dist.example.evil.test/i", "https://dist.example@evil.test/i", "https://user@dist.example/i", "https://dist.example:8443/i", "http://dist.example/i", "/i"} {
 		t.Setenv("SINGPLANE_INSTALL_SCRIPT_URL", raw)
@@ -313,7 +323,7 @@ exit "$CURL_EXIT"
 		}
 		data, err := os.ReadFile(os.Getenv("RESULT"))
 		if tc.success {
-			want := token + "\n--panel-url\nhttps://panel.example.com\n--node-code\na'b\n--with-realm\n"
+			want := token + "\n--panel-url\nhttps://panel.example.com\n--node-code\na'b\n--with-realm\n--ota-public-key\n" + otaPub + "\n"
 			if err != nil || string(data) != want {
 				t.Fatal("token or installer arguments lost", err)
 			}
