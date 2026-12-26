@@ -305,16 +305,18 @@ func loadSubSnapshot(ctx context.Context, q db.Querier, u subMember, req MRSPrev
 		}
 		if len(users) > 0 {
 			snap.userRow = users[0]
-			snap.endpoints, err = db.Rows(ctx, q, "SELECT e.*,p.agent_version AS physical_agent_version"+activeEndpoints+" AND e.allow_"+u.Tier+"=1 ORDER BY e.sort_order,e.id")
+			snap.endpoints, err = db.Rows(ctx, q, "SELECT "+subEndpointSelectCols+activeEndpoints+" AND e.allow_"+u.Tier+"=1 ORDER BY e.sort_order,e.id")
 			if err != nil {
 				return snap, err
 			}
+			hydrateManagedSelfSignedCerts(snap.endpoints)
 		}
 	} else {
-		snap.endpoints, err = db.Rows(ctx, q, "SELECT e.*,p.agent_version AS physical_agent_version"+activeEndpoints+" ORDER BY e.sort_order,e.id")
+		snap.endpoints, err = db.Rows(ctx, q, "SELECT "+subEndpointSelectCols+activeEndpoints+" ORDER BY e.sort_order,e.id")
 		if err != nil {
 			return snap, err
 		}
+		hydrateManagedSelfSignedCerts(snap.endpoints)
 	}
 	return snap, nil
 }

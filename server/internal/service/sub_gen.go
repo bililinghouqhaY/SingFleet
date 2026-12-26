@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
@@ -169,6 +170,35 @@ func effectiveRealityShortID(user, endpoint db.Record) string {
 	return fallback
 }
 
+const subEndpointSelectCols = "e.*,p.agent_version AS physical_agent_version,COALESCE((SELECT c.cert_pem FROM tls_certificates c WHERE c.id=e.tls_cert_id AND c.source='manual' AND c.status='active'),'') AS managed_manual_cert_pem"
+
+// hydrateManagedSelfSignedCerts populates tls_cert_pem for endpoints bound to a
+// self-signed manual certificate in tls_certificates so clients receive SHA-256
+// leaf fingerprint pinning. CA-signed manual certs and ACME certs remain unpinned
+// so standard public CA trust and 60-day ACME renewals work without client re-sync.
+func hydrateManagedSelfSignedCerts(endpoints []db.Record) {
+	for _, e := range endpoints {
+		if raw, _ := e["tls_cert_pem"].(string); strings.TrimSpace(raw) != "" {
+			continue
+		}
+		managedPEM, _ := e["managed_manual_cert_pem"].(string)
+		if strings.TrimSpace(managedPEM) == "" {
+			continue
+		}
+		block, _ := pem.Decode([]byte(managedPEM))
+		if block == nil || block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		if bytes.Equal(cert.RawIssuer, cert.RawSubject) {
+			e["tls_cert_pem"] = managedPEM
+		}
+	}
+}
+
 func loadStandardSubscription(ctx context.Context, d *sql.DB, token string, now int64) (standardSubSnapshot, error) {
 	var snap standardSubSnapshot
 	if token == "" {
@@ -188,10 +218,11 @@ func loadStandardSubscription(ctx context.Context, d *sql.DB, token string, now 
 		return snap, err
 	}
 	tier := u["tier"].(string)
-	endpoints, err := db.Rows(ctx, tx, "SELECT e.*,p.agent_version AS physical_agent_version"+activeEndpoints+" AND e.allow_"+tier+"=1 ORDER BY e.sort_order,e.id")
+	endpoints, err := db.Rows(ctx, tx, "SELECT "+subEndpointSelectCols+activeEndpoints+" AND e.allow_"+tier+"=1 ORDER BY e.sort_order,e.id")
 	if err != nil {
 		return snap, err
 	}
+	hydrateManagedSelfSignedCerts(endpoints)
 	var layers []MRSLayer
 	if !isLegacy {
 		layers, err = LoadUserActiveMRSLayers(ctx, tx, "sub", u["id"].(int64))

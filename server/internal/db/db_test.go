@@ -214,7 +214,7 @@ func TestSchemaPragmasAndFirstBoot(t *testing.T) {
 		t.Fatal("connection pool")
 	}
 	var count int
-	if err = d.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table'").Scan(&count); err != nil || count != 22 {
+	if err = d.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table'").Scan(&count); err != nil || count != 24 {
 		t.Fatal(count, err)
 	}
 	secretPath := filepath.Join(filepath.Dir(path), ".initial_recovery_token")

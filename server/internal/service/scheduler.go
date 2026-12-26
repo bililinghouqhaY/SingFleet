@@ -126,10 +126,14 @@ func pruneHistoricalTablesIfNewDay(ctx context.Context, tx *sql.Tx, now time.Tim
 func Schedule(ctx context.Context, d *sql.DB) {
 	tick := time.NewTicker(time.Hour)
 	defer tick.Stop()
+	notifier := &Notifier{DB: d}
 	for {
-		if err := Maintenance(ctx, d, time.Now()); err != nil && ctx.Err() == nil {
+		now := time.Now()
+		if err := Maintenance(ctx, d, now); err != nil && ctx.Err() == nil {
 			log.Printf("billing maintenance: %v", err)
 		}
+		// Run ACME auto-renewal outside any SQLite write transaction.
+		RenewExpiringCertificates(ctx, d, notifier, now)
 		select {
 		case <-ctx.Done():
 			return

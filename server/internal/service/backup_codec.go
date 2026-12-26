@@ -32,12 +32,14 @@ var ErrBackup = errors.New("invalid backup")
 func invalidBackup(message string) error { return fmt.Errorf("%w: %s", ErrBackup, message) }
 
 type BackupStats struct {
-	Users        int `json:"users"`
-	Nodes        int `json:"nodes"`
-	Endpoints    int `json:"endpoints"`
-	Overrides    int `json:"mrs_overrides"`
-	SubOverrides int `json:"sub_overrides"`
-	Settings     int `json:"settings"`
+	Users           int `json:"users"`
+	Nodes           int `json:"nodes"`
+	Endpoints       int `json:"endpoints"`
+	Overrides       int `json:"mrs_overrides"`
+	SubOverrides    int `json:"sub_overrides"`
+	Settings        int `json:"settings"`
+	TLSCertificates int `json:"tls_certificates,omitempty"`
+	EgressProxies   int `json:"egress_proxies,omitempty"`
 }
 
 type backupLayer struct {
@@ -68,11 +70,15 @@ type Backup struct {
 	Admins                 []db.Record               `json:"admins,omitempty"`
 	PasskeyCredentials     []db.Record               `json:"passkey_credentials,omitempty"`
 	UserPasskeyCredentials []db.Record               `json:"user_passkey_credentials,omitempty"`
+	TLSCertificates        []db.Record               `json:"tls_certificates,omitempty"`
+	EgressProxies          []db.Record               `json:"egress_proxies,omitempty"`
 
 	hasSubOverrides           bool `json:"-"`
 	hasAdmins                 bool `json:"-"`
 	hasPasskeyCredentials     bool `json:"-"`
 	hasUserPasskeyCredentials bool `json:"-"`
+	hasTLSCertificates        bool `json:"-"`
+	hasEgressProxies          bool `json:"-"`
 }
 
 type backupJSON struct {
@@ -92,6 +98,8 @@ type backupJSON struct {
 	Admins                 *[]db.Record               `json:"admins,omitempty"`
 	PasskeyCredentials     *[]db.Record               `json:"passkey_credentials,omitempty"`
 	UserPasskeyCredentials *[]db.Record               `json:"user_passkey_credentials,omitempty"`
+	TLSCertificates        *[]db.Record               `json:"tls_certificates,omitempty"`
+	EgressProxies          *[]db.Record               `json:"egress_proxies,omitempty"`
 }
 
 // MarshalJSON preserves the distinction between omitted optional sections
@@ -127,6 +135,14 @@ func (b Backup) MarshalJSON() ([]byte, error) {
 		s := b.UserPasskeyCredentials
 		wire.UserPasskeyCredentials = &s
 	}
+	if b.TLSCertificates != nil {
+		s := b.TLSCertificates
+		wire.TLSCertificates = &s
+	}
+	if b.EgressProxies != nil {
+		s := b.EgressProxies
+		wire.EgressProxies = &s
+	}
 	return json.Marshal(wire)
 }
 
@@ -140,12 +156,14 @@ type backupOverride struct {
 
 func (b Backup) Stats() BackupStats {
 	return BackupStats{
-		Users:        len(b.Users),
-		Nodes:        len(b.Nodes),
-		Endpoints:    len(b.Endpoints),
-		Overrides:    len(b.Overrides),
-		SubOverrides: len(b.SubOverrides),
-		Settings:     len(b.Settings),
+		Users:           len(b.Users),
+		Nodes:           len(b.Nodes),
+		Endpoints:       len(b.Endpoints),
+		Overrides:       len(b.Overrides),
+		SubOverrides:    len(b.SubOverrides),
+		Settings:        len(b.Settings),
+		TLSCertificates: len(b.TLSCertificates),
+		EgressProxies:   len(b.EgressProxies),
 	}
 }
 
@@ -317,6 +335,8 @@ func DecodeBackup(ctx context.Context, raw []byte, pass string) (*Backup, Backup
 	b.hasAdmins = hasNonNull("admins")
 	b.hasPasskeyCredentials = hasNonNull("passkey_credentials")
 	b.hasUserPasskeyCredentials = hasNonNull("user_passkey_credentials")
+	b.hasTLSCertificates = hasNonNull("tls_certificates")
+	b.hasEgressProxies = hasNonNull("egress_proxies")
 	if b.Format != backupFormat || (b.Scope != "full" && b.Scope != "mrs" && b.Scope != "sub") || b.CreatedAt <= 0 ||
 		b.Nodes == nil || b.Endpoints == nil || b.Users == nil || b.Settings == nil || b.Overrides == nil || b.Releases == nil {
 		return nil, info, invalidBackup("incomplete or unsupported backup")
@@ -341,7 +361,8 @@ func DecodeBackup(ctx context.Context, raw []byte, pass string) (*Backup, Backup
 
 func (b *Backup) validate(ctx context.Context) error {
 	fullTableRows := len(b.Nodes) + len(b.Endpoints) + len(b.Users) + len(b.Releases) + len(b.AgentReleases) +
-		len(b.Admins) + len(b.PasskeyCredentials) + len(b.UserPasskeyCredentials)
+		len(b.Admins) + len(b.PasskeyCredentials) + len(b.UserPasskeyCredentials) +
+		len(b.TLSCertificates) + len(b.EgressProxies)
 	if b.Scope == "mrs" {
 		if fullTableRows > 0 {
 			return invalidBackup("unexpected full-scope data")

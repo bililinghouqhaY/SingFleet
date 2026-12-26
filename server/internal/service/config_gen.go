@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"singfleet/server/internal/db"
 	"slices"
 	"strings"
@@ -23,12 +24,44 @@ type RelayForward struct {
 }
 
 type State struct {
-	CoreType       string             `json:"core_type"`
-	Inbounds       []db.Record        `json:"inbounds"`
-	LogLevel       string             `json:"log_level"`
-	Relays         []RelayForward     `json:"relays,omitempty"`
-	SecurityPolicy NodeSecurityPolicy `json:"security_policy"`
-	StatsListen    string             `json:"stats_listen"`
+	CoreType        string             `json:"core_type"`
+	EgressOutbounds []EgressOutbound   `json:"egress_outbounds,omitempty"`
+	Inbounds        []db.Record        `json:"inbounds"`
+	LogLevel        string             `json:"log_level"`
+	Relays          []RelayForward     `json:"relays,omitempty"`
+	SecurityPolicy  NodeSecurityPolicy `json:"security_policy"`
+	StatsListen     string             `json:"stats_listen"`
+}
+
+// AgentSupportsEgressOutbounds reports whether the node agent understands
+// fail-closed third-party SOCKS5/HTTP egress_outbounds (>= 1.3.2).
+func AgentSupportsEgressOutbounds(version string) bool {
+	v := strings.TrimSpace(version)
+	if strings.HasPrefix(v, "v") || strings.HasPrefix(v, "V") {
+		v = v[1:]
+	}
+	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+		v = v[:idx]
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	var nums [3]int
+	for i, part := range parts {
+		var n int
+		if _, err := fmt.Sscanf(part, "%d", &n); err != nil || fmt.Sprintf("%d", n) != part || n < 0 {
+			return false
+		}
+		nums[i] = n
+	}
+	if nums[0] != 1 {
+		return nums[0] > 1
+	}
+	if nums[1] != 3 {
+		return nums[1] > 3
+	}
+	return nums[2] >= 2
 }
 
 const activeEndpoints = ` FROM endpoints e JOIN nodes p ON p.id=e.physical_node_id LEFT JOIN nodes r ON r.id=e.relay_node_id
@@ -79,6 +112,7 @@ func Config(ctx context.Context, q db.Querier, node, now int64) (State, string, 
 		return hashState(state)
 	}
 	supportsMultiShortID := AgentSupportsMultiShortID(agentVersion)
+	supportsEgressOutbounds := AgentSupportsEgressOutbounds(agentVersion)
 	var base struct {
 		LogLevel string `json:"log_level"`
 		Log      struct {
@@ -108,11 +142,85 @@ func Config(ctx context.Context, q db.Querier, node, now int64) (State, string, 
 	if err != nil {
 		return state, "", err
 	}
+	egressMap := map[int64]EgressOutbound{}
+	egressOrder := []int64{}
+	attachEgress := func(e db.Record, in db.Record) (skip bool, err error) {
+		rawID, ok := e["egress_proxy_id"]
+		if !ok || rawID == nil {
+			return false, nil
+		}
+		proxyID, ok := rawID.(int64)
+		if !ok || proxyID <= 0 {
+			return false, nil
+		}
+		// Fail-closed: never emit an egress-pinned inbound onto an older agent (<1.3.2)
+		// that does not support egress_outbounds and would silently fall back to direct.
+		if !supportsEgressOutbounds {
+			return true, nil
+		}
+		out, active, err := LoadEgressOutbound(ctx, q, proxyID)
+		if err != nil {
+			// Fault-isolate vault decryption failures: keep strict fail-closed on this
+			// inbound without aborting config sync or credential revocations for the node.
+			log.Printf("config_gen: egress proxy #%d vault error on node %d (forcing fail-closed): %v", proxyID, node, err)
+			in["egress_blocked"] = true
+			return false, nil
+		}
+		if !active {
+			// Proxy is disabled or missing: keep fail-closed by instructing sing-box to reject.
+			in["egress_blocked"] = true
+			return false, nil
+		}
+		if _, exists := egressMap[proxyID]; !exists {
+			egressMap[proxyID] = out
+			egressOrder = append(egressOrder, proxyID)
+		}
+		in["egress_tag"] = out.Tag
+		return false, nil
+	}
+	resolveManagedCert := func(e db.Record) (skip bool, err error) {
+		rawCertID, ok := e["tls_cert_id"]
+		if !ok || rawCertID == nil {
+			return false, nil
+		}
+		certID, ok := rawCertID.(int64)
+		if !ok || certID <= 0 {
+			return false, nil
+		}
+		certPEM, keyPEM, active, err := LoadTLSCertificateKeyPair(ctx, q, certID)
+		if err != nil {
+			// Fault-isolate vault decryption failures so a single broken certificate row
+			// does not block sync/revocation for healthy endpoints on the same node.
+			log.Printf("config_gen: managed cert #%d vault error on node %d (skipping inbound): %v", certID, node, err)
+			return true, nil
+		}
+		if !active || strings.TrimSpace(certPEM) == "" || strings.TrimSpace(keyPEM) == "" {
+			// Certificate is not yet active/issued; skip this inbound rather than breaking sing-box.
+			return true, nil
+		}
+		e["tls_cert_pem"] = certPEM
+		e["tls_key_pem"] = keyPEM
+		return false, nil
+	}
 	for _, e := range endpoints {
+		skipCert, err := resolveManagedCert(e)
+		if err != nil {
+			return state, "", err
+		}
+		if skipCert {
+			continue
+		}
 		if e["protocol"] == "anytls" {
 			in, err := BuildAnyTLSInboundRecord(e, users)
 			if err != nil {
 				return state, "", err
+			}
+			skipEgress, err := attachEgress(e, in)
+			if err != nil {
+				return state, "", err
+			}
+			if skipEgress {
+				continue
 			}
 			if members, _ := in["users"].([]db.Record); len(members) > 0 {
 				state.Inbounds = append(state.Inbounds, in)
@@ -166,6 +274,13 @@ func Config(ctx context.Context, q db.Querier, node, now int64) (State, string, 
 			members = append(members, m)
 		}
 		if len(members) > 0 {
+			skipEgress, err := attachEgress(e, in)
+			if err != nil {
+				return state, "", err
+			}
+			if skipEgress {
+				continue
+			}
 			if isReality && supportsMultiShortID {
 				rawLegacy, _ := e["reality_short_id"].(string)
 				legacy := strings.ToLower(strings.TrimSpace(rawLegacy))
@@ -182,6 +297,13 @@ func Config(ctx context.Context, q db.Querier, node, now int64) (State, string, 
 			}
 			in["users"] = members
 			state.Inbounds = append(state.Inbounds, in)
+		}
+	}
+	if len(egressOrder) > 0 {
+		slices.Sort(egressOrder)
+		state.EgressOutbounds = make([]EgressOutbound, 0, len(egressOrder))
+		for _, id := range egressOrder {
+			state.EgressOutbounds = append(state.EgressOutbounds, egressMap[id])
 		}
 	}
 	relays, err := db.Rows(ctx, q, "SELECT e.*"+activeEndpoints+" AND e.relay_managed=1 AND e.relay_node_id=? ORDER BY e.id", node)

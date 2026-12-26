@@ -26,14 +26,14 @@ import (
 
 type resource struct{ list, create, update string }
 
-const endpointFields = "name protocol physical_node_id relay_node_id relay_managed relay_listen_port relay_target_host relay_target_port inbound_tag tag_suffix listen_addr listen_port client_host client_port tls_sni tls_cert_pem tls_key_pem tls_alpn skip_cert_verify reality_public_key reality_private_key reality_short_id reality_handshake_server reality_handshake_port vless_flow hy2_obfs hy2_obfs_password hy2_up_mbps hy2_down_mbps anytls_padding_scheme allow_normal allow_silver allow_gold rate_multiplier sort_order enabled"
+const endpointFields = "name protocol physical_node_id relay_node_id relay_managed relay_listen_port relay_target_host relay_target_port tls_cert_id egress_proxy_id inbound_tag tag_suffix listen_addr listen_port client_host client_port tls_sni tls_cert_pem tls_key_pem tls_alpn skip_cert_verify reality_public_key reality_private_key reality_short_id reality_handshake_server reality_handshake_port vless_flow hy2_obfs hy2_obfs_password hy2_up_mbps hy2_down_mbps anytls_padding_scheme allow_normal allow_silver allow_gold rate_multiplier sort_order enabled"
 const nodeOptions = "name region arch os_type traffic_quota_bytes traffic_used_bytes overhead_factor billing_reset_day traffic_reset_day billing_expire_at cost_label status auto_pause_percent base_config_json desired_core_version desired_agent_version sort_order"
 const userOptions = "tier traffic_limit_bytes upload_bytes download_bytes reset_day expire_at status remark"
 
 var resources = map[string]resource{
 	"users":     {"SELECT * FROM users ORDER BY id", "uid username sub_token mrs_token proxy_uuid hy2_password anytls_password " + userOptions, userOptions},
 	"nodes":     {`SELECT n.*,last_seen_at>=unixepoch()-180 AS online,coalesce(100.0*traffic_used_bytes/nullif(traffic_quota_bytes,0),0) AS used_percent,(SELECT count(*) FROM endpoints WHERE physical_node_id=n.id OR relay_node_id=n.id) AS endpoint_count FROM nodes n ORDER BY n.sort_order,n.id`, "code node_token core_type " + nodeOptions, nodeOptions},
-	"endpoints": {`SELECT e.*,p.code AS physical_node_code,p.name AS physical_node_name,r.code AS relay_node_code,r.name AS relay_node_name FROM endpoints e JOIN nodes p ON p.id=e.physical_node_id LEFT JOIN nodes r ON r.id=e.relay_node_id ORDER BY e.sort_order,e.id`, endpointFields, endpointFields},
+	"endpoints": {`SELECT e.*,p.code AS physical_node_code,p.name AS physical_node_name,r.code AS relay_node_code,r.name AS relay_node_name,coalesce(c.name,'') AS tls_cert_name,coalesce(c.source,'') AS tls_cert_source,coalesce(c.status,'') AS tls_cert_status,coalesce(c.not_after,0) AS tls_cert_not_after,coalesce(ep.name,'') AS egress_proxy_name,coalesce(ep.protocol,'') AS egress_proxy_protocol,coalesce(ep.enabled,0) AS egress_proxy_enabled,coalesce(ep.region,'') AS egress_proxy_region FROM endpoints e JOIN nodes p ON p.id=e.physical_node_id LEFT JOIN nodes r ON r.id=e.relay_node_id LEFT JOIN tls_certificates c ON c.id=e.tls_cert_id LEFT JOIN egress_proxies ep ON ep.id=e.egress_proxy_id ORDER BY e.sort_order,e.id`, endpointFields, endpointFields},
 }
 
 var endpointSecrets = []string{"reality_private_key", "tls_key_pem", "hy2_obfs_password"}
@@ -246,7 +246,7 @@ func (a *API) save(r *http.Request, table string, s resource, create bool) (any,
 		}
 		switch t := v.(type) {
 		case nil:
-			if k != "relay_node_id" && k != "relay_target_host" && k != "relay_target_port" && k != "relay_listen_port" && k != "relay_managed" {
+			if k != "relay_node_id" && k != "relay_target_host" && k != "relay_target_port" && k != "relay_listen_port" && k != "relay_managed" && k != "tls_cert_id" && k != "egress_proxy_id" {
 				return nil, bad(k + " cannot be null")
 			}
 		case string, bool:
@@ -388,9 +388,20 @@ func (a *API) save(r *http.Request, table string, s resource, create bool) (any,
 		}
 		fields["reality_short_id"] = shortID
 	}
+	clearInlineTLSKey := false
 	if table == "endpoints" {
 		if err := validateEndpointRelay(r, tx, fields, create); err != nil {
 			return nil, err
+		}
+		if err := validateEndpointCertAndEgress(r, tx, fields); err != nil {
+			return nil, err
+		}
+		// Prevent orphaned inline tls_key_pem when binding a managed tls_cert_id,
+		// which would otherwise leave a stale key behind if tls_cert_id is later unbound.
+		if certID, ok := fields["tls_cert_id"].(int64); ok && certID > 0 {
+			fields["tls_cert_pem"] = ""
+			fields["tls_key_pem"] = ""
+			clearInlineTLSKey = true
 		}
 	}
 	keys := slices.Sorted(maps.Keys(fields))
@@ -405,7 +416,9 @@ func (a *API) save(r *http.Request, table string, s resource, create bool) (any,
 	} else {
 		assign := make([]string, 0, len(keys))
 		for _, k := range keys {
-			if table == "endpoints" && slices.Contains(endpointSecrets, k) && !(k == "hy2_obfs_password" && clearHy2ObfsPassword) {
+			if table == "endpoints" && slices.Contains(endpointSecrets, k) &&
+				!(k == "hy2_obfs_password" && clearHy2ObfsPassword) &&
+				!(k == "tls_key_pem" && clearInlineTLSKey) {
 				assign = append(assign, k+"=coalesce(nullif(?,''),"+k+")")
 			} else {
 				assign = append(assign, k+"=?")
@@ -556,18 +569,69 @@ func validateRelayPorts(r *http.Request, tx *sql.Tx, e db.Record) error {
 	return nil
 }
 
+func validateEndpointCertAndEgress(r *http.Request, tx *sql.Tx, fields db.Record) error {
+	if rawCert, ok := fields["tls_cert_id"]; ok && rawCert != nil {
+		certID, ok := rawCert.(int64)
+		if !ok || certID < 1 {
+			return bad("tls_cert_id must be a positive integer or null")
+		}
+		var status, certPEM, keyEnc string
+		err := tx.QueryRowContext(r.Context(), "SELECT status, cert_pem, key_pem_enc FROM tls_certificates WHERE id=?", certID).Scan(&status, &certPEM, &keyEnc)
+		if errors.Is(err, sql.ErrNoRows) {
+			return bad("referenced TLS certificate does not exist")
+		}
+		if err != nil {
+			return err
+		}
+		if status != "active" || strings.TrimSpace(certPEM) == "" || strings.TrimSpace(keyEnc) == "" {
+			return bad("referenced TLS certificate is not active yet; issue or upload it first")
+		}
+	}
+	if rawProxy, ok := fields["egress_proxy_id"]; ok && rawProxy != nil {
+		proxyID, ok := rawProxy.(int64)
+		if !ok || proxyID < 1 {
+			return bad("egress_proxy_id must be a positive integer or null")
+		}
+		var exists bool
+		if err := tx.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM egress_proxies WHERE id=?)", proxyID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return bad("referenced egress proxy does not exist")
+		}
+	}
+	return nil
+}
+
 func validateAnyTLSEndpoint(fields db.Record) error {
 	proto, _ := fields["protocol"].(string)
-	cert, _ := fields["tls_cert_pem"].(string)
-	key, _ := fields["tls_key_pem"].(string)
-	if proto != "anytls" {
+	cert := strings.TrimSpace(fmt.Sprint(fields["tls_cert_pem"]))
+	if fields["tls_cert_pem"] == nil {
+		cert = ""
+	}
+	key := strings.TrimSpace(fmt.Sprint(fields["tls_key_pem"]))
+	if fields["tls_key_pem"] == nil {
+		key = ""
+	}
+	if certID, ok := fields["tls_cert_id"].(int64); ok && certID > 0 {
 		return nil
 	}
-	if strings.TrimSpace(cert) == "" || strings.TrimSpace(key) == "" {
-		return bad("AnyTLS endpoint requires tls_cert_pem and tls_key_pem")
+	if proto == "anytls" {
+		if cert == "" || key == "" {
+			return bad("AnyTLS endpoint requires tls_cert_pem and tls_key_pem or a managed tls_cert_id")
+		}
+		if _, err := tls.X509KeyPair([]byte(cert), []byte(key)); err != nil {
+			return bad("AnyTLS tls_cert_pem and tls_key_pem do not form a valid key pair")
+		}
+		return nil
 	}
-	if _, err := tls.X509KeyPair([]byte(cert), []byte(key)); err != nil {
-		return bad("AnyTLS tls_cert_pem and tls_key_pem do not form a valid key pair")
+	if proto == "hysteria2" && key != "" {
+		if cert == "" {
+			return bad("Hysteria2 inline TLS private key requires a matching tls_cert_pem")
+		}
+		if _, err := tls.X509KeyPair([]byte(cert), []byte(key)); err != nil {
+			return bad("Hysteria2 tls_cert_pem and tls_key_pem do not form a valid key pair")
+		}
 	}
 	return nil
 }

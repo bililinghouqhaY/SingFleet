@@ -8,6 +8,18 @@
 
 - 继续扩展入站协议，候选包括 TUIC。
 
+## [1.3.2] - 2026-12-27
+
+### 新增（Added）
+
+- **ACME Cloudflare DNS-01 证书中心** · 管理台新增「证书与出口」视图（`/api/v1/admin/certs`），内置 RFC 8555 ACME 客户端（支持 Cloudflare DNS-01 签发、自动后台续期、手动 PEM 证书上传与私钥校验），支持直接绑定至端点并在配置同步时自动下发至节点，自签名托管证书自动支持客户端指纹固定；敏感私钥通过 `singfleet-vault-v1` AES-256-GCM 密库加密落库，并完整纳入加密快照备份与恢复。
+- **Fail-Closed SOCKS5 / HTTP 静态出口代理** · 新增第三方静态 IP 出口代理管理（`/api/v1/admin/egress-proxies`），支持服务端反 SSRF 校验与连通性握手探测，端点绑定后由 Agent 渲染 `singfleet-egress-*` 出站与严格 Fail-Closed 路由隔离（停用代理、Vault 解密故障或旧版 `< 1.3.2` Agent 均拒绝回落直连）；代理密码密库加密存储并支持加密备份还原。
+- **9 项可选 Telegram 告警分类开关** · 系统设置新增 9 项细粒度 Telegram 通知分类开关（支持全选/清空），并新增 Agent OTA 自动回滚事件（`agent-ota-rollback`）告警通知。
+
+### 改进（Changed）
+
+- **品牌全面更名为 SingFleet** · 首个以 `SingFleet`（`singfleet-server`、`singfleet-agent`、`singfleet-console`、`SINGFLEET_*`、`singfleet-ota-v1`、`singfleet-agent-ota-v1`、`singfleet-backup-v1`）发布的完整双架构发行版。
+
 ## [1.3.1] - 2026-12-26
 
 ### 安全（Security）

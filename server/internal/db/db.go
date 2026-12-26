@@ -54,6 +54,11 @@ var Defaults = map[string]string{
 	"sub_domain": "", "panel_domain": "", "mrs_domain": "", "mrs_global_config": "",
 	"panel_proxy_group": "SingFleet 面板专线", "panel_node_filter": "(?i)panel|control|edge-1", "panel_group_hidden": "true",
 	"tg_bot_token": "", "tg_chat_id": "", "tg_enabled": "false", "clash_template_yaml": Template,
+	"tg_notify_user_quota": "true", "tg_notify_node_quota": "true",
+	"tg_notify_security_ban": "true", "tg_notify_account_sharing": "true",
+	"tg_notify_traffic_spike": "true", "tg_notify_sub_leak": "true",
+	"tg_notify_cert_acme": "true", "tg_notify_egress_proxy": "true",
+	"tg_notify_agent_error": "true",
 	"sub_enable_ipv6": "false", "sub_enable_fakeip": "true", "sub_base_url": "https://sub.example.com",
 	"panel_base_url": "https://panel.example.com", "legacy_tier_tokens": "{}",
 	"singbox_target_version": "", "singbox_release_base": "https://sub.example.com/downloads",
@@ -340,6 +345,8 @@ func initialize(conn *sql.DB, dir string, output io.Writer) error {
 		"relay_listen_port INTEGER NOT NULL DEFAULT 0 CHECK(relay_listen_port BETWEEN 0 AND 65535)",
 		"relay_target_host TEXT NOT NULL DEFAULT ''",
 		"relay_target_port INTEGER NOT NULL DEFAULT 0 CHECK(relay_target_port BETWEEN 0 AND 65535)",
+		"tls_cert_id INTEGER REFERENCES tls_certificates(id) ON DELETE RESTRICT",
+		"egress_proxy_id INTEGER REFERENCES egress_proxies(id) ON DELETE RESTRICT",
 	} {
 		column, _, _ := strings.Cut(field, " ")
 		if _, err := tx.Exec("ALTER TABLE endpoints ADD COLUMN " + field); err != nil && !strings.Contains(err.Error(), "duplicate column name: "+column) {
@@ -434,6 +441,9 @@ func initialize(conn *sql.DB, dir string, output io.Writer) error {
 		return err
 	}
 	if _, err := tx.Exec("INSERT OR IGNORE INTO system_settings VALUES('_sub_audit_key',?)", Token()); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT OR IGNORE INTO system_settings VALUES('_vault_key',?)", Token()); err != nil {
 		return err
 	}
 	var snapDDL string

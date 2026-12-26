@@ -31,7 +31,7 @@ fn list<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, 
     Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Desired {
     core_type: String,
     #[serde(default = "listen_stats")]
@@ -43,6 +43,24 @@ pub struct Desired {
     inbounds: Vec<Inbound>,
     #[serde(default, deserialize_with = "list")]
     relays: Vec<RelayForward>,
+    #[serde(default, deserialize_with = "list")]
+    egress_outbounds: Vec<EgressOutbound>,
+}
+
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+struct EgressOutbound {
+    tag: String,
+    protocol: String,
+    server: String,
+    server_port: u16,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    tls_enabled: bool,
+    #[serde(default)]
+    tls_sni: String,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -77,7 +95,7 @@ fn https_port() -> u16 {
     443
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Inbound {
     protocol: String,
     tag: String,
@@ -115,11 +133,15 @@ struct Inbound {
     hy2_up_mbps: i64,
     #[serde(default)]
     hy2_down_mbps: i64,
+    #[serde(default)]
+    egress_tag: String,
+    #[serde(default)]
+    egress_blocked: bool,
     #[serde(deserialize_with = "list")]
     users: Vec<User>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct User {
     uid: String,
     #[serde(default)]
@@ -168,10 +190,56 @@ fn valid_relay_target(host: &str) -> bool {
     };
     !ip.is_loopback()
         && !ip.is_unspecified()
+        && !ip.is_multicast()
         && match ip {
-            IpAddr::V4(v4) => !v4.is_link_local(),
-            IpAddr::V6(v6) => !v6.is_unicast_link_local(),
+            IpAddr::V4(v4) => {
+                !v4.is_link_local()
+                    && !v4.is_broadcast()
+                    && v4.octets()[0] != 0
+                    && v4 != std::net::Ipv4Addr::new(100, 100, 100, 200)
+            }
+            IpAddr::V6(v6) => {
+                !v6.is_unicast_link_local()
+                    && v6 != "fd00:ec2::254".parse::<std::net::Ipv6Addr>().unwrap()
+            }
         }
+}
+
+fn valid_egress_server(host: &str) -> bool {
+    if !valid_relay_target(host) {
+        return false;
+    }
+    let ip = if host.contains(':') {
+        let Ok(v6) = host.parse::<std::net::Ipv6Addr>() else {
+            return false;
+        };
+        IpAddr::V6(v6).to_canonical()
+    } else {
+        match url::Host::parse(host) {
+            Ok(url::Host::Domain(_)) => return true,
+            Ok(url::Host::Ipv4(v4)) => IpAddr::V4(v4),
+            _ => return false,
+        }
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            let is_cgnat = octets[0] == 100 && (octets[1] & 0xc0) == 64;
+            !v4.is_private() && !is_cgnat
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            let is_ula = (seg[0] & 0xfe00) == 0xfc00;
+            let is_nat64_wk = seg[0] == 0x0064
+                && seg[1] == 0xff9b
+                && seg[2] == 0
+                && seg[3] == 0
+                && seg[4] == 0
+                && seg[5] == 0;
+            let is_nat64_local = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001;
+            !is_ula && !is_nat64_wk && !is_nat64_local
+        }
+    }
 }
 
 fn parse_stat(name: &str, value: i64) -> Option<Traffic> {
@@ -568,19 +636,105 @@ fn render(desired: &Desired, mut base: Value, access_log_path: Option<&Path>) ->
     let outbounds = obj
         .entry("outbounds")
         .or_insert_with(|| json!([{"type":"direct","tag":"direct"}]));
-    if !desired.relays.is_empty() {
+    let mut egress_tags = HashSet::new();
+    if !desired.relays.is_empty() || !desired.egress_outbounds.is_empty() {
         let outbounds = outbounds
             .as_array_mut()
             .context("base outbounds must be an array")?;
-        match outbounds
+        if !desired.relays.is_empty() {
+            match outbounds
+                .iter()
+                .find(|outbound| outbound["tag"] == "direct")
+            {
+                Some(outbound) => ensure!(
+                    outbound["type"] == "direct",
+                    "relay outbound direct must have type direct"
+                ),
+                None => outbounds.push(json!({"type":"direct","tag":"direct"})),
+            }
+        }
+        let mut existing_tags: HashSet<String> = outbounds
             .iter()
-            .find(|outbound| outbound["tag"] == "direct")
-        {
-            Some(outbound) => ensure!(
-                outbound["type"] == "direct",
-                "relay outbound direct must have type direct"
-            ),
-            None => outbounds.push(json!({"type":"direct","tag":"direct"})),
+            .filter_map(|o| o["tag"].as_str().map(str::to_owned))
+            .collect();
+        for egress in &desired.egress_outbounds {
+            ensure!(
+                egress.tag.starts_with("singfleet-egress-") && valid_component(&egress.tag),
+                "invalid egress outbound tag"
+            );
+            ensure!(
+                existing_tags.insert(egress.tag.clone()),
+                "duplicate outbound tag {}",
+                egress.tag
+            );
+            ensure!(
+                egress.server_port > 0,
+                "invalid egress outbound port on {}",
+                egress.tag
+            );
+            let server = egress.server.trim();
+            ensure!(
+                valid_egress_server(server),
+                "invalid egress outbound server on {}",
+                egress.tag
+            );
+            let mut ob = match egress.protocol.as_str() {
+                "socks5" => {
+                    ensure!(
+                        !egress.tls_enabled,
+                        "TLS is not supported on socks5 egress outbound {}",
+                        egress.tag
+                    );
+                    json!({
+                        "type": "socks",
+                        "tag": egress.tag,
+                        "server": server,
+                        "server_port": egress.server_port,
+                        "version": "5"
+                    })
+                }
+                "http" => {
+                    let mut obj = json!({
+                        "type": "http",
+                        "tag": egress.tag,
+                        "server": server,
+                        "server_port": egress.server_port
+                    });
+                    if egress.tls_enabled {
+                        let sni = if egress.tls_sni.trim().is_empty() {
+                            server
+                        } else {
+                            egress.tls_sni.trim()
+                        };
+                        obj["tls"] = json!({"enabled": true, "server_name": sni});
+                    }
+                    obj
+                }
+                other => bail!("unsupported egress outbound protocol {other:?} on {}", egress.tag),
+            };
+            if !egress.username.is_empty() {
+                ob["username"] = json!(egress.username);
+            }
+            if !egress.password.is_empty() {
+                ob["password"] = json!(egress.password);
+            }
+            outbounds.push(ob);
+            egress_tags.insert(egress.tag.as_str());
+        }
+    }
+    let mut blocked_egress_inbounds: Vec<&str> = Vec::new();
+    let mut pinned_egress_routes: Vec<(&str, &str)> = Vec::new();
+    for input in &desired.inbounds {
+        if input.egress_blocked {
+            blocked_egress_inbounds.push(&input.tag);
+        } else if !input.egress_tag.is_empty() {
+            ensure!(
+                egress_tags.contains(input.egress_tag.as_str()),
+                "inbound {} references unknown egress outbound {}",
+                input.tag,
+                input.egress_tag
+            );
+            pinned_egress_routes.push((&input.tag, &input.egress_tag));
         }
     }
     let route = obj
@@ -594,12 +748,69 @@ fn render(desired: &Desired, mut base: Value, access_log_path: Option<&Path>) ->
         || policy.block_private_egress
         || policy.block_smtp_egress
         || !desired.relays.is_empty()
+        || !blocked_egress_inbounds.is_empty()
+        || !pinned_egress_routes.is_empty()
     {
         let rules = route
             .entry("rules")
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .context("base route rules must be an array")?;
+        // Strict fail-closed isolation against operator base_config_json routes:
+        // base routing rules (rules targeting an outbound, e.g. stealth direct routes)
+        // must never match egress-blocked or egress-pinned inbounds.
+        if !blocked_egress_inbounds.is_empty() || !pinned_egress_routes.is_empty() {
+            let egress_inbound_set: HashSet<&str> = blocked_egress_inbounds
+                .iter()
+                .copied()
+                .chain(pinned_egress_routes.iter().map(|(tag, _)| *tag))
+                .collect();
+            let non_egress_inbounds: Vec<&str> = desired
+                .inbounds
+                .iter()
+                .map(|ib| ib.tag.as_str())
+                .filter(|tag| !egress_inbound_set.contains(tag))
+                .chain(desired.relays.iter().map(|relay| relay.tag.as_str()))
+                .collect();
+            let mut filtered_base = Vec::with_capacity(rules.len());
+            for mut rule in rules.drain(..) {
+                let is_routing = rule.get("outbound").is_some()
+                    || rule.get("action").and_then(Value::as_str) == Some("route");
+                if is_routing {
+                    if let Some(inbounds) = rule.get("inbound") {
+                        let touches_egress = match inbounds {
+                            Value::String(tag) => egress_inbound_set.contains(tag.as_str()),
+                            Value::Array(items) => items.iter().any(|v| {
+                                v.as_str()
+                                    .is_some_and(|tag| egress_inbound_set.contains(tag))
+                            }),
+                            _ => false,
+                        };
+                        ensure!(
+                            !touches_egress,
+                            "base route rule cannot override fail-closed egress inbound"
+                        );
+                        filtered_base.push(rule);
+                    } else if !non_egress_inbounds.is_empty() {
+                        if let Some(obj) = rule.as_object_mut() {
+                            obj.insert("inbound".into(), json!(non_egress_inbounds));
+                        }
+                        filtered_base.push(rule);
+                    }
+                } else {
+                    filtered_base.push(rule);
+                }
+            }
+            *rules = filtered_base;
+            if !blocked_egress_inbounds.is_empty() {
+                // Prepend ahead of all base_config_json rules so disabled egress proxies
+                // reject immediately with zero chance of escaping to direct.
+                rules.insert(
+                    0,
+                    json!({"inbound": blocked_egress_inbounds, "action": "reject"}),
+                );
+            }
+        }
         // The operator's routes, including the explicit loopback panel route, run first.
         if policy.block_private_egress {
             rules.push(json!({"action":"resolve"}));
@@ -649,6 +860,12 @@ fn render(desired: &Desired, mut base: Value, access_log_path: Option<&Path>) ->
         }
         if policy.block_smtp_egress {
             rules.push(json!({"port":[25,465,587,2525],"action":"reject"}));
+        }
+        // Fail-closed third-party SOCKS5/HTTP egress pinning runs after security
+        // reject guards and before route.final="direct", so traffic never falls
+        // back to direct when the egress proxy is unreachable.
+        for (inbound_tag, egress_tag) in pinned_egress_routes {
+            rules.push(json!({"inbound": [inbound_tag], "outbound": egress_tag}));
         }
     }
     let experimental = obj
@@ -1089,7 +1306,65 @@ fn removes_credentials(path: &Path, candidate: &Value) -> bool {
             !credentials(&old).is_subset(&credentials(candidate))
                 || !managed_relays(&old).is_subset(&managed_relays(candidate))
                 || !reality_short_ids(&old).is_subset(&reality_short_ids(candidate))
+                || egress_policy_tightened(&old, candidate)
         })
+}
+
+fn egress_outbounds(config: &Value) -> HashSet<&Value> {
+    config["outbounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|ob| {
+            ob["tag"]
+                .as_str()
+                .is_some_and(|tag| tag.starts_with("singfleet-egress-"))
+        })
+        .collect()
+}
+
+fn inbound_egress_modes(config: &Value) -> std::collections::BTreeMap<String, String> {
+    let mut modes = std::collections::BTreeMap::new();
+    for rule in config["route"]["rules"].as_array().into_iter().flatten() {
+        let Some(inbounds) = rule.get("inbound").and_then(Value::as_array) else {
+            continue;
+        };
+        if rule.get("action").and_then(Value::as_str) == Some("reject")
+            && rule.get("ip_cidr").is_none()
+            && rule.get("ip_is_private").is_none()
+        {
+            for ib in inbounds {
+                if let Some(tag) = ib.as_str() {
+                    modes.insert(tag.to_string(), "reject".to_string());
+                }
+            }
+        } else if let Some(outbound) = rule.get("outbound").and_then(Value::as_str) {
+            if outbound.starts_with("singfleet-egress-") {
+                for ib in inbounds {
+                    if let Some(tag) = ib.as_str() {
+                        modes
+                            .entry(tag.to_string())
+                            .or_insert_with(|| format!("egress:{outbound}"));
+                    }
+                }
+            }
+        }
+    }
+    modes
+}
+
+fn egress_policy_tightened(old: &Value, candidate: &Value) -> bool {
+    if !egress_outbounds(old).is_subset(&egress_outbounds(candidate)) {
+        return true;
+    }
+    let old_modes = inbound_egress_modes(old);
+    let new_modes = inbound_egress_modes(candidate);
+    for (tag, new_mode) in &new_modes {
+        if old_modes.get(tag) != Some(new_mode) {
+            return true;
+        }
+    }
+    false
 }
 
 fn managed_relays(config: &Value) -> HashSet<&Value> {
@@ -1613,6 +1888,141 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn egress_outbounds_pin_socks5_and_http_fail_closed() -> Result<()> {
+        let mut state = desired(json!([
+            {
+                "protocol":"vless","tag":"in-vless-socks","listen":"::","listen_port":443,
+                "tls_sni":"cdn.example","reality_handshake_server":"cdn.example",
+                "reality_private_key":"priv","reality_short_id":"a1b2",
+                "egress_tag":"singfleet-egress-1",
+                "users":[{"uid":"u1","uuid":"11111111-1111-4111-8111-111111111111"}]
+            },
+            {
+                "protocol":"anytls","tag":"in-anytls-http","listen":"::","listen_port":8443,
+                "tls_sni":"any.example","tls_cert_pem":"CERT","tls_key_pem":"KEY",
+                "egress_tag":"singfleet-egress-2",
+                "users":[{"uid":"u1","password":"secret"}]
+            },
+            {
+                "protocol":"hysteria2","tag":"in-hy2-blocked","listen":"::","listen_port":9443,
+                "tls_sni":"hy2.example","tls_cert_pem":"CERT","tls_key_pem":"KEY",
+                "egress_blocked":true,
+                "users":[{"uid":"u1","password":"secret"}]
+            }
+        ]));
+        state.egress_outbounds = vec![
+            EgressOutbound {
+                tag: "singfleet-egress-1".into(),
+                protocol: "socks5".into(),
+                server: "203.0.113.10".into(),
+                server_port: 1080,
+                username: "resuser".into(),
+                password: "respass".into(),
+                tls_enabled: false,
+                tls_sni: String::new(),
+            },
+            EgressOutbound {
+                tag: "singfleet-egress-2".into(),
+                protocol: "http".into(),
+                server: "proxy.example.com".into(),
+                server_port: 8443,
+                username: "httpuser".into(),
+                password: "httppass".into(),
+                tls_enabled: true,
+                tls_sni: "sni.example.com".into(),
+            },
+        ];
+        state.security_policy.block_private_egress = true;
+        state.security_policy.block_smtp_egress = true;
+        let rendered = render(&state, json!({}))?;
+
+        let outbounds = rendered["outbounds"].as_array().unwrap();
+        assert_eq!(outbounds.len(), 3);
+        assert_eq!(outbounds[1], json!({
+            "type":"socks","tag":"singfleet-egress-1","server":"203.0.113.10","server_port":1080,
+            "version":"5","username":"resuser","password":"respass"
+        }));
+        assert_eq!(outbounds[2], json!({
+            "type":"http","tag":"singfleet-egress-2","server":"proxy.example.com","server_port":8443,
+            "username":"httpuser","password":"httppass",
+            "tls":{"enabled":true,"server_name":"sni.example.com"}
+        }));
+
+        let rules = rendered["route"]["rules"].as_array().unwrap();
+        assert_eq!(
+            rules[0],
+            json!({"inbound":["in-hy2-blocked"],"action":"reject"})
+        );
+        assert_eq!(
+            &rules[rules.len() - 2..],
+            &[
+                json!({"inbound":["in-vless-socks"],"outbound":"singfleet-egress-1"}),
+                json!({"inbound":["in-anytls-http"],"outbound":"singfleet-egress-2"}),
+            ]
+        );
+
+        // Verify base_config_json direct stealth routes cannot bypass fail-closed egress_blocked
+        // or egress_tag inbounds, while normal inbounds still keep the base stealth rule.
+        let mut mixed = state.clone();
+        mixed.inbounds.push(serde_json::from_value(json!({
+            "protocol":"vless","tag":"in-vless-direct","listen":"::","listen_port":20446,
+            "tls_sni":"cdn.example","reality_handshake_server":"cdn.example",
+            "reality_private_key":"priv","reality_short_id":"a1b2",
+            "users":[{"uid":"u1","uuid":"11111111-1111-4111-8111-111111111111"}]
+        }))?);
+        let with_stealth = render(&mixed, json!({"route":{"rules":stealth_rules()}}))?;
+        let stealth_out = with_stealth["route"]["rules"].as_array().unwrap();
+        assert_eq!(
+            stealth_out[0],
+            json!({"inbound":["in-hy2-blocked"],"action":"reject"})
+        );
+        let dash_rule = stealth_out
+            .iter()
+            .find(|r| r.get("domain") == Some(&json!(["dash.example.com"])))
+            .expect("dash.example.com rule retained for non-egress inbound");
+        assert_eq!(dash_rule["inbound"], json!(["in-vless-direct"]));
+
+        // Verify egress tightening (disabling proxy or pinning direct inbound) triggers withdrawal.
+        let installed = tempfile::NamedTempFile::new()?;
+        fs::write(installed.path(), serde_json::to_vec(&rendered)?)?;
+        let mut disabled = state.clone();
+        disabled.inbounds[0].egress_blocked = true;
+        disabled.inbounds[0].egress_tag.clear();
+        let disabled_rendered = render(&disabled, json!({}))?;
+        assert!(removes_credentials(installed.path(), &disabled_rendered));
+
+        // Unknown egress_tag must fail rendering rather than falling back to direct.
+        state.egress_outbounds.pop();
+        assert!(render(&state, json!({})).is_err());
+
+        // Forbidden IMDS / loopback / private / CGNAT / NAT64 egress servers must be rejected.
+        for bad_server in [
+            "100.100.100.200",
+            "127.0.0.1",
+            "10.0.0.5",
+            "192.168.1.10",
+            "100.64.10.2",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b:1::10",
+            "fc00::1",
+        ] {
+            state.egress_outbounds = vec![EgressOutbound {
+                tag: "singfleet-egress-1".into(),
+                protocol: "socks5".into(),
+                server: bad_server.into(),
+                server_port: 1080,
+                username: String::new(),
+                password: String::new(),
+                tls_enabled: false,
+                tls_sni: String::new(),
+            }];
+            state.inbounds.truncate(1);
+            assert!(render(&state, json!({})).is_err(), "{bad_server}");
+        }
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn bundled_core_checks_minimal_and_custom_configs_with_security_enabled() -> Result<()> {
@@ -1655,6 +2065,60 @@ mod tests {
         for base in [json!({}), base] {
             checked_config(&config, super::render(&state, base, Some(&path))?).await?;
         }
+        // Also verify third-party static SOCKS5/HTTP egress outbounds and fail-closed reject rule
+        // against the real sing-box v1.14.3 binary.
+        let mut egress_state = desired(json!([
+            {
+                "protocol":"vless","tag":"entry-socks","listen":"127.0.0.1","listen_port":19444,
+                "tls_sni":"example.org","reality_handshake_server":"example.org",
+                "reality_private_key":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([43u8;32]),
+                "reality_short_id":"1234",
+                "egress_tag":"singfleet-egress-1",
+                "users":[{"uid":"test","uuid":"24680ace-2468-4ace-8246-111111111111"}]
+            },
+            {
+                "protocol":"vless","tag":"entry-http","listen":"127.0.0.1","listen_port":19445,
+                "tls_sni":"example.org","reality_handshake_server":"example.org",
+                "reality_private_key":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([44u8;32]),
+                "reality_short_id":"5678",
+                "egress_tag":"singfleet-egress-2",
+                "users":[{"uid":"test","uuid":"24680ace-2468-4ace-8246-111111111111"}]
+            },
+            {
+                "protocol":"vless","tag":"entry-blocked","listen":"127.0.0.1","listen_port":19446,
+                "tls_sni":"example.org","reality_handshake_server":"example.org",
+                "reality_private_key":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([45u8;32]),
+                "reality_short_id":"9abc",
+                "egress_blocked":true,
+                "users":[{"uid":"test","uuid":"24680ace-2468-4ace-8246-111111111111"}]
+            }
+        ]));
+        egress_state.security_policy.block_private_egress = true;
+        egress_state.security_policy.block_bt_egress = true;
+        egress_state.security_policy.block_smtp_egress = true;
+        egress_state.egress_outbounds = vec![
+            EgressOutbound {
+                tag: "singfleet-egress-1".into(),
+                protocol: "socks5".into(),
+                server: "203.0.113.10".into(),
+                server_port: 1080,
+                username: "u".into(),
+                password: "p".into(),
+                tls_enabled: false,
+                tls_sni: String::new(),
+            },
+            EgressOutbound {
+                tag: "singfleet-egress-2".into(),
+                protocol: "http".into(),
+                server: "proxy.example.com".into(),
+                server_port: 8443,
+                username: "hu".into(),
+                password: "hp".into(),
+                tls_enabled: true,
+                tls_sni: "sni.example.com".into(),
+            },
+        ];
+        checked_config(&config, render(&egress_state, json!({}))?).await?;
         Ok(())
     }
 

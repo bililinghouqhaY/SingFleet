@@ -1,11 +1,11 @@
 services:
   singfleet:
-    image: singfleet/singfleet:${SINGFLEET_VERSION:-1.3.1}
+    image: singfleet/singfleet:${SINGFLEET_VERSION:-1.3.2}
     pull_policy: build
     build:
       context: .
       args:
-        VERSION: ${SINGFLEET_VERSION:-1.3.1}
+        VERSION: ${SINGFLEET_VERSION:-1.3.2}
         COMMIT: ${COMMIT:-none}
         BUILD_DATE: ${BUILD_DATE:-unknown}
     environment:

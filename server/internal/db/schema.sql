@@ -67,6 +67,39 @@ CREATE TABLE IF NOT EXISTS nodes (
  sort_order INTEGER NOT NULL DEFAULT 100,
  retiring_at INTEGER NOT NULL DEFAULT 0
 ) STRICT;
+CREATE TABLE IF NOT EXISTS tls_certificates (
+ id INTEGER PRIMARY KEY,
+ name TEXT NOT NULL UNIQUE CHECK(length(trim(name))>0),
+ source TEXT NOT NULL DEFAULT 'acme_cf' CHECK(source IN ('acme_cf','manual')),
+ domains_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(domains_json)),
+ cert_pem TEXT NOT NULL DEFAULT '',
+ key_pem_enc TEXT NOT NULL DEFAULT '',
+ issuer TEXT NOT NULL DEFAULT '',
+ not_before INTEGER NOT NULL DEFAULT 0,
+ not_after INTEGER NOT NULL DEFAULT 0,
+ auto_renew INTEGER NOT NULL DEFAULT 1 CHECK(auto_renew IN (0,1)),
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','active','error')),
+ last_error TEXT NOT NULL DEFAULT '',
+ last_renewed_at INTEGER NOT NULL DEFAULT 0,
+ created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+ updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+CREATE TABLE IF NOT EXISTS egress_proxies (
+ id INTEGER PRIMARY KEY,
+ name TEXT NOT NULL UNIQUE CHECK(length(trim(name))>0),
+ protocol TEXT NOT NULL CHECK(protocol IN ('socks5','http')),
+ server TEXT NOT NULL CHECK(length(trim(server))>0),
+ port INTEGER NOT NULL CHECK(port BETWEEN 1 AND 65535),
+ username TEXT NOT NULL DEFAULT '',
+ password_enc TEXT NOT NULL DEFAULT '',
+ tls_enabled INTEGER NOT NULL DEFAULT 0 CHECK(tls_enabled IN (0,1)),
+ tls_sni TEXT NOT NULL DEFAULT '',
+ region TEXT NOT NULL DEFAULT '',
+ remark TEXT NOT NULL DEFAULT '',
+ enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+ created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+ updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
 CREATE TABLE IF NOT EXISTS endpoints (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE CHECK(length(trim(name))>0),
  protocol TEXT NOT NULL CHECK(protocol IN ('vless','hysteria2','anytls')),
@@ -75,6 +108,8 @@ CREATE TABLE IF NOT EXISTS endpoints (
  relay_listen_port INTEGER NOT NULL DEFAULT 0 CHECK(relay_listen_port BETWEEN 0 AND 65535),
  relay_target_host TEXT NOT NULL DEFAULT '',
  relay_target_port INTEGER NOT NULL DEFAULT 0 CHECK(relay_target_port BETWEEN 0 AND 65535),
+ tls_cert_id INTEGER REFERENCES tls_certificates(id) ON DELETE RESTRICT,
+ egress_proxy_id INTEGER REFERENCES egress_proxies(id) ON DELETE RESTRICT,
  inbound_tag TEXT NOT NULL CHECK(length(inbound_tag)>0), tag_suffix TEXT NOT NULL DEFAULT 'direct' CHECK(length(tag_suffix)>0 AND instr(tag_suffix,'#')=0 AND instr(tag_suffix,'>')=0),
  listen_addr TEXT NOT NULL DEFAULT '::', listen_port INTEGER NOT NULL CHECK(listen_port BETWEEN 1 AND 65535),
  client_host TEXT NOT NULL CHECK(length(client_host)>0), client_port INTEGER NOT NULL CHECK(client_port BETWEEN 1 AND 65535),

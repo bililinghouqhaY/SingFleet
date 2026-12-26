@@ -209,6 +209,8 @@ export interface EndpointFields {
   relay_listen_port: number
   relay_target_host: string
   relay_target_port: number
+  tls_cert_id: number | null
+  egress_proxy_id: number | null
   inbound_tag: string
   tag_suffix: string
   listen_addr: string
@@ -239,7 +241,7 @@ export interface EndpointFields {
   enabled: WireFlag
 }
 export type EndpointSecret = 'reality_private_key' | 'tls_key_pem' | 'hy2_obfs_password'
-type OptionalEndpointFields = EndpointSecret | 'relay_listen_port' | 'relay_target_host' | 'relay_target_port'
+type OptionalEndpointFields = EndpointSecret | 'relay_listen_port' | 'relay_target_host' | 'relay_target_port' | 'tls_cert_id' | 'egress_proxy_id'
 export interface Endpoint extends Omit<EndpointFields, OptionalEndpointFields | 'relay_managed'>,
   Partial<Pick<EndpointFields, OptionalEndpointFields>> {
   relay_managed?: WireFlag
@@ -251,6 +253,64 @@ export interface Endpoint extends Omit<EndpointFields, OptionalEndpointFields | 
   physical_node_name: string
   relay_node_code: string | null
   relay_node_name: string | null
+  tls_cert_name?: string
+  tls_cert_source?: string
+  tls_cert_status?: string
+  tls_cert_not_after?: number
+  egress_proxy_name?: string
+  egress_proxy_protocol?: string
+  egress_proxy_enabled?: WireFlag
+  egress_proxy_region?: string
+}
+
+export interface ACMEConfig {
+  email: string
+  directory_url: string
+  has_cf_api_token: boolean
+  has_account_key: boolean
+  production_url: string
+  staging_url: string
+}
+
+export interface TLSCertificate {
+  id: number
+  name: string
+  source: 'acme_cf' | 'manual'
+  domains: string[]
+  issuer: string
+  not_before: number
+  not_after: number
+  auto_renew: boolean
+  status: 'pending' | 'active' | 'error'
+  last_error: string
+  last_renewed_at: number
+  endpoint_count: number
+  created_at: number
+  updated_at: number
+}
+
+export interface EgressProxy {
+  id: number
+  name: string
+  protocol: 'socks5' | 'http'
+  server: string
+  port: number
+  username: string
+  has_password: boolean
+  tls_enabled: boolean
+  tls_sni: string
+  region: string
+  remark: string
+  enabled: boolean
+  endpoint_count: number
+  created_at: number
+  updated_at: number
+}
+
+export interface EgressProxyTestResult {
+  ok: boolean
+  latency_ms: number
+  detail: string
 }
 export interface Passkey {
   id: string

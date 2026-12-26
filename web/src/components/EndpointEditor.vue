@@ -1,18 +1,35 @@
 <script setup lang="ts">
 import { computed, ref, watch, watchEffect } from 'vue'
-import type { Endpoint, EndpointFields, PhysicalNode } from '../types'
+import type { EgressProxy, Endpoint, EndpointFields, PhysicalNode, TLSCertificate } from '../types'
 import { buildEndpointPortChecklist, DEFAULT_VLESS_SNI, effectiveRelayListenPort, endpointBandwidthError, endpointBody, endpointDefaults, endpointForm, endpointSaveBody, hostPort, normalizedRelay, protocolLabel, recommendedAnyTLSPadding, relayTransport, tierFields, type PortChecklistEndpoint } from '../lib/endpoints'
 import { api, generateHy2Cert, generateReality, items, useAction } from '../lib/api'
 import { KeyRound } from 'lucide-vue-next'
 import Modal from './Modal.vue'
 import FormActions from './FormActions.vue'
-const props = defineProps<{ row: Endpoint | null; nodes: PhysicalNode[] }>()
+const props = withDefaults(
+  defineProps<{
+    row: Endpoint | null
+    nodes: PhysicalNode[]
+    certs?: TLSCertificate[]
+    egressProxies?: EgressProxy[]
+  }>(),
+  { certs: () => [], egressProxies: () => [] },
+)
 const emit = defineEmits<{ close: []; saved: [checklist: ReturnType<typeof buildEndpointPortChecklist>] }>()
 const original =
   props.row
     ? endpointBody({ ...props.row, reality_private_key: '', tls_key_pem: '', hy2_obfs_password: '' })
     : { ...endpointDefaults(), physical_node_id: props.nodes[0]?.id || 0 }
 const form = ref(endpointForm(original))
+const activeCerts = computed(() =>
+  props.certs.filter(c => c.status === 'active' || c.id === form.value.tls_cert_id),
+)
+const selectedCert = computed(() =>
+  props.certs.find(c => c.id === form.value.tls_cert_id) ?? null,
+)
+const selectedEgressProxy = computed(() =>
+  props.egressProxies.find(p => p.id === form.value.egress_proxy_id) ?? null,
+)
 const portPreview = computed(() => buildEndpointPortChecklist(form.value, props.nodes))
 const { run, busy } = useAction()
 const stored = '已安全存储（留空则保持不变）'
@@ -51,6 +68,18 @@ watch(() => form.value.relay_node_id, id => {
 function nodeCode(id: number | null) {
   return props.nodes.find(node => node.id === id)?.code.toUpperCase() || '…'
 }
+watch(() => form.value.tls_cert_id, (certId) => {
+  if (!certId) return
+  const cert = props.certs.find(c => c.id === certId)
+  if (!cert) return
+  if (!form.value.tls_sni.trim() && cert.domains.length > 0) {
+    const preferred = cert.domains.find(d => !d.startsWith('*.')) || cert.domains[0].replace(/^\*\./, '')
+    form.value.tls_sni = preferred
+  }
+  if (cert.source === 'acme_cf') {
+    form.value.skip_cert_verify = false
+  }
+})
 watch(() => form.value.protocol, (protocol, previous) => {
   const f = form.value
   if (protocol === 'vless') {
@@ -203,10 +232,31 @@ function save() {
           </template>
         </section>
         <h3 class="full form-section">
+          出站代理（第三方静态出口 · Fail-Closed）
+        </h3>
+        <label class="full"
+          >静态代理出口
+          <select v-model="form.egress_proxy_id" :disabled="busy">
+            <option :value="null">直连出网（Direct）</option>
+            <option v-for="p in egressProxies" :key="p.id" :value="p.id">
+              {{ p.name }} · {{ p.protocol.toUpperCase() }}{{ p.tls_enabled ? '+TLS' : '' }} ({{ p.server }}:{{ p.port }}){{ p.region ? ' · ' + p.region : '' }}{{ p.enabled ? '' : ' [已停用·阻断]' }}
+            </option>
+          </select>
+        </label>
+        <p v-if="form.egress_proxy_id" class="fine full">
+          {{
+            selectedEgressProxy && !selectedEgressProxy.enabled
+              ? '警告：所选出口当前处于停用状态，该线路将严格 Fail-Closed 拒绝全部转发，绝不回落直连。'
+              : selectedEgressProxy && selectedEgressProxy.protocol === 'http' && form.protocol === 'hysteria2'
+                ? '注意：HTTP 出口仅支持 TCP 代理，不转发 UDP/QUIC；Hysteria 2 线路绑定 HTTP 出口时 UDP 流量会被 Fail-Closed 拒绝，建议改用 SOCKS5 出口。'
+                : '严格 Fail-Closed：该入站流量将固定通过所选第三方静态代理出网；代理故障时自动中断，绝不回落节点源 IP（需节点 Agent ≥ v1.3.2）。'
+          }}
+        </p>
+        <h3 class="full form-section">
           {{ protocolLabel(form.protocol) }} 参数
         </h3>
         <label class="full">TLS SNI<input v-model="form.tls_sni" :disabled="busy" :placeholder="form.protocol === 'vless' ? 'www.cloudflare.com' : 'node-1.example.com'" /></label>
-        <div class="full">
+        <div v-if="form.protocol === 'vless' || !form.tls_cert_id" class="full">
           <button class="btn mini" type="button" :disabled="busy" @click="generate">
             <KeyRound :size="15" />
             {{ form.protocol === 'vless' ? '一键生成 Reality 密钥对' : '生成自签证书' }}
@@ -236,32 +286,46 @@ function save() {
               max="65535"
               required /></label
         ></template>
-        <template v-else
-          ><label class="full"
-            >TLS 证书（PEM）<textarea
-              class="mono"
-              v-model="form.tls_cert_pem"
-              rows="4"
-              spellcheck="false"
-            /></label
-          ><label class="full"
-            >TLS 私钥（PEM）<textarea
-              class="mono"
-              v-model="form.tls_key_pem"
-              :placeholder="row?.has_tls_key_pem || row?.tls_key_pem ? stored : ''"
-              rows="4"
-              spellcheck="false"
-              autocomplete="off"
-            /></label
-          ><label>ALPN<input v-model="form.tls_alpn" :placeholder="form.protocol === 'anytls' ? 'h2,http/1.1' : 'h3'" /></label
-          ><label class="check-row"
+        <template v-else>
+          <label class="full">
+            TLS 证书来源
+            <select v-model="form.tls_cert_id" :disabled="busy">
+              <option :value="null">手动粘贴 / 自签 PEM</option>
+              <option v-for="c in activeCerts" :key="c.id" :value="c.id">
+                {{ c.name }}（{{ c.source === 'acme_cf' ? 'ACME CF DNS-01' : '手动托管' }} · {{ c.domains.join(', ') }}）
+              </option>
+            </select>
+          </label>
+          <p v-if="form.tls_cert_id" class="fine full">
+            已绑定证书中心托管证书{{ selectedCert ? `「${selectedCert.name}」` : '' }}，到期前将自动续期并经节点心跳热推送，无需手动粘贴 PEM。
+          </p>
+          <template v-else>
+            <label class="full"
+              >TLS 证书（PEM）<textarea
+                class="mono"
+                v-model="form.tls_cert_pem"
+                rows="4"
+                spellcheck="false"
+            /></label>
+            <label class="full"
+              >TLS 私钥（PEM）<textarea
+                class="mono"
+                v-model="form.tls_key_pem"
+                :placeholder="row?.has_tls_key_pem || row?.tls_key_pem ? stored : ''"
+                rows="4"
+                spellcheck="false"
+                autocomplete="off"
+            /></label>
+          </template>
+          <label>ALPN<input v-model="form.tls_alpn" :placeholder="form.protocol === 'anytls' ? 'h2,http/1.1' : 'h3'" /></label>
+          <label class="check-row"
             ><input type="checkbox" v-model="form.skip_cert_verify" />跳过证书验证（有效证书优先）</label
-          ><p v-if="form.tls_cert_pem.trim()" class="fine full">{{
+          >
+          <p v-if="!form.tls_cert_id && form.tls_cert_pem.trim() && !form.skip_cert_verify" class="fine full">{{
             form.protocol === 'anytls'
               ? '证书指纹/证书固定在 Mihomo 与 sing-box 订阅中生效；启用证书固定后，不支持证书固定的通用 URI / Base64 订阅会自动省略该线路以避免降级为跳过验证。'
               : '订阅将自动注入证书 SHA-256 指纹固定验证'
-          }}</p
-          >
+          }}</p>
         </template>
         <template v-if="form.protocol === 'anytls'">
           <label class="full">填充方案（JSON 数组，可选）

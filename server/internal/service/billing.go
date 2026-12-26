@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"singfleet/server/internal/db"
+	"strings"
 	"time"
 )
 
@@ -135,6 +136,10 @@ func (b Billing) Sync(ctx context.Context, token string, r Report, now time.Time
 			}
 		}
 	}
+	var prevLastError string
+	if err = tx.QueryRowContext(ctx, "SELECT last_error FROM nodes WHERE id=?", node).Scan(&prevLastError); err != nil {
+		return reply, err
+	}
 	var arch, desiredVersion, desiredAgentVersion, status string
 	var probeRequestedAt, retiringAt int64
 	err = tx.QueryRowContext(ctx, `UPDATE nodes SET current_config_hash=?,agent_version=?,last_seen_at=?,last_error=?,last_mem_rss_kb=?,last_tcp_conns=?,last_udp_conns=?,core_alive=?,
@@ -204,6 +209,15 @@ func (b Billing) Sync(ctx context.Context, token string, r Report, now time.Time
 	}
 	syncResetDayCache.Store(b.DB, syncedDay)
 	if b.Notifier != nil {
+		if errText := strings.TrimSpace(r.Error); strings.Contains(errText, "rolled back") && errText != strings.TrimSpace(prevLastError) {
+			if len(errText) > 240 {
+				errText = errText[:240]
+			}
+			alerts = append(alerts, Alert{
+				Key:     fmt.Sprintf("agent-ota-rollback:%d:%s", node, r.Version),
+				Message: fmt.Sprintf("Agent OTA 自动回滚告警：节点 #%d（当前版本 %s）上报回滚 — %s", node, r.Version, errText),
+			})
+		}
 		for _, a := range alerts {
 			b.Notifier.Notify(a)
 		}

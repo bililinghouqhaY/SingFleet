@@ -292,7 +292,7 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) (any, error) {
 			if v == "" {
 				continue
 			}
-		case "tg_enabled", "sub_enable_ipv6", "sub_enable_fakeip", "sub_audit_enabled", "probe_enabled", "panel_group_hidden", "reality_allow_legacy_short_id":
+		case "tg_enabled", "tg_notify_user_quota", "tg_notify_node_quota", "tg_notify_security_ban", "tg_notify_account_sharing", "tg_notify_traffic_spike", "tg_notify_sub_leak", "tg_notify_cert_acme", "tg_notify_egress_proxy", "tg_notify_agent_error", "sub_enable_ipv6", "sub_enable_fakeip", "sub_audit_enabled", "probe_enabled", "panel_group_hidden", "reality_allow_legacy_short_id":
 			if v != "true" && v != "false" {
 				return nil, bad(k + " must be true or false")
 			}

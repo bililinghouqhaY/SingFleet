@@ -3,7 +3,7 @@ import { computed, nextTick, ref } from 'vue'
 import { Plus, Search, Pencil, Trash2, Workflow, ArrowRight, Cable, GripVertical, ArrowUp, ArrowDown, Sparkles, LayoutList, Network } from 'lucide-vue-next'
 import { api, ApiError, copyText, items, useResource, useAction } from '../lib/api'
 import { buildEndpointPortChecklist, effectiveRelayListenPort, hostPort, normalizedRelay, relayTransport, tierFields } from '../lib/endpoints'
-import type { Endpoint, PhysicalNode } from '../types'
+import type { EgressProxy, Endpoint, PhysicalNode, TLSCertificate } from '../types'
 import PageHead from '../components/PageHead.vue'
 import EndpointEditor from '../components/EndpointEditor.vue'
 import EndpointWizardModal from '../components/EndpointWizardModal.vue'
@@ -13,16 +13,25 @@ import LoadState from '../components/LoadState.vue'
 import Modal from '../components/Modal.vue'
 const { data, loading, error, load } = useResource(
   async () => {
-    const [endpoints, nodes] = await Promise.all([
+    const [endpoints, nodes, certs, egressProxies] = await Promise.all([
       items<Endpoint>('endpoints'),
       items<PhysicalNode>('nodes'),
+      items<TLSCertificate>('certs').catch(() => [] as TLSCertificate[]),
+      items<EgressProxy>('egress-proxies').catch(() => [] as EgressProxy[]),
     ])
     return {
       endpoints: endpoints.map(row => ({ ...row, ...normalizedRelay(row) })),
       nodes: nodes.filter(node => !node.retiring_at),
+      certs,
+      egressProxies,
     }
   },
-  { endpoints: [] as Endpoint[], nodes: [] as PhysicalNode[] },
+  {
+    endpoints: [] as Endpoint[],
+    nodes: [] as PhysicalNode[],
+    certs: [] as TLSCertificate[],
+    egressProxies: [] as EgressProxy[],
+  },
 )
 const viewModeKey = 'singfleet_endpoints_view_mode'
 function initialViewMode(): 'list' | 'workbench' {
@@ -285,6 +294,13 @@ function copyChecklist() {
             <span class="pill" :class="protocols[e.protocol]?.tone">{{
               protocols[e.protocol]?.label ?? e.protocol
             }}</span>
+            <span v-if="e.tls_cert_id && e.tls_cert_name" class="pill blue" :title="'托管证书：' + e.tls_cert_name">
+              {{ e.tls_cert_source === 'acme_cf' ? 'ACME 证书' : '托管证书' }}
+            </span>
+            <span v-if="e.egress_proxy_id && e.egress_proxy_name" class="pill" :class="e.egress_proxy_enabled ? 'mint' : 'rose'"
+              :title="'第三方静态出口（Fail-Closed）：' + e.egress_proxy_name">
+              {{ e.egress_proxy_enabled ? (e.egress_proxy_protocol || 'proxy').toUpperCase() + ' 出口 · ' + e.egress_proxy_name : '出口已停用 · 阻断' }}
+            </span>
             <div class="endpoint-actions">
               <button type="button" class="btn mini" :aria-label="e.name + '的端口指引'"
                 @click="checklist = buildEndpointPortChecklist(e, data.nodes)">端口指引</button>
@@ -377,6 +393,8 @@ function copyChecklist() {
     v-if="open"
     :row="editing"
     :nodes="data.nodes"
+    :certs="data.certs"
+    :egress-proxies="data.egressProxies"
     @close="open = false"
     @saved="saved"
   />

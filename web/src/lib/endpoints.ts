@@ -163,6 +163,8 @@ export const endpointDefaults = (): EndpointFields => ({
   physical_node_id: 0,
   relay_node_id: null,
   ...normalizedRelay({ relay_node_id: null }),
+  tls_cert_id: null,
+  egress_proxy_id: null,
   inbound_tag: '',
   tag_suffix: 'direct',
   listen_addr: '::',
@@ -200,7 +202,10 @@ export function endpointForm(row: EndpointFields): EndpointForm {
   return { ...row, hy2_up_mbps: row.hy2_up_mbps || '', hy2_down_mbps: row.hy2_down_mbps || '' }
 }
 
-export function endpointBody(row: Omit<EndpointForm, keyof RelayFields> & RelayFields): EndpointFields {
+type OptionalLinkFields = Pick<Endpoint, 'tls_cert_id' | 'egress_proxy_id'>
+export function endpointBody(
+  row: Omit<EndpointForm, keyof RelayFields | keyof OptionalLinkFields> & RelayFields & OptionalLinkFields,
+): EndpointFields {
   const allowed = Object.keys(endpointDefaults()) as (keyof EndpointFields)[]
   const body = Object.fromEntries(
     allowed.map((key) => [key, row[key]]),
@@ -216,6 +221,8 @@ export function endpointBody(row: Omit<EndpointForm, keyof RelayFields> & RelayF
   }
   body.hy2_up_mbps = Number(row.hy2_up_mbps ?? 0)
   body.hy2_down_mbps = Number(row.hy2_down_mbps ?? 0)
+  body.tls_cert_id = row.tls_cert_id ? Number(row.tls_cert_id) : null
+  body.egress_proxy_id = row.egress_proxy_id ? Number(row.egress_proxy_id) : null
   return Object.assign(body, normalizedRelay(row))
 }
 
@@ -227,7 +234,7 @@ export function endpointBandwidthError(row: Pick<EndpointFields, BandwidthField>
 
 export function endpointSaveBody(row: EndpointForm) {
   const f = endpointBody(row)
-  if (f.protocol !== 'vless')
+  if (f.protocol !== 'vless') {
     Object.assign(f, {
       reality_public_key: '',
       reality_private_key: '',
@@ -235,13 +242,19 @@ export function endpointSaveBody(row: EndpointForm) {
       reality_handshake_server: '',
       vless_flow: '',
     })
-  else
+    if (f.tls_cert_id) {
+      f.tls_cert_pem = ''
+      f.tls_key_pem = ''
+    }
+  } else {
     Object.assign(f, {
+      tls_cert_id: null,
       tls_cert_pem: '',
       tls_key_pem: '',
       tls_alpn: '',
       skip_cert_verify: false,
     })
+  }
   if (f.protocol === 'hysteria2') {
     f.hy2_obfs = f.hy2_obfs.trim()
     if (!f.hy2_obfs) f.hy2_obfs_password = ''

@@ -74,6 +74,8 @@ func (b *Backup) extendedFullTables() []struct {
 		{backupTable{"admins", &b.Admins, "id"}, b.hasAdmins || len(b.Admins) > 0},
 		{backupTable{"passkey_credentials", &b.PasskeyCredentials, "id"}, b.hasPasskeyCredentials || len(b.PasskeyCredentials) > 0},
 		{backupTable{"user_passkey_credentials", &b.UserPasskeyCredentials, "id"}, b.hasUserPasskeyCredentials || len(b.UserPasskeyCredentials) > 0},
+		{backupTable{"tls_certificates", &b.TLSCertificates, "id"}, b.hasTLSCertificates || len(b.TLSCertificates) > 0},
+		{backupTable{"egress_proxies", &b.EgressProxies, "id"}, b.hasEgressProxies || len(b.EgressProxies) > 0},
 	}
 }
 
@@ -113,6 +115,8 @@ func captureBackup(ctx context.Context, tx *sql.Tx, scope string, now time.Time)
 		b.hasAdmins = true
 		b.hasPasskeyCredentials = true
 		b.hasUserPasskeyCredentials = true
+		b.hasTLSCertificates = true
+		b.hasEgressProxies = true
 		for _, ext := range b.extendedFullTables() {
 			*ext.table.rows = []db.Record{}
 			*ext.table.rows, err = db.Rows(ctx, tx, "SELECT * FROM "+ext.table.name+" ORDER BY "+ext.table.order)
@@ -435,6 +439,8 @@ func writeBackupTable(ctx context.Context, tx *sql.Tx, table backupTable, upsert
 				setDefault("relay_listen_port", json.Number("0"))
 				setDefault("relay_target_host", "")
 				setDefault("relay_target_port", json.Number("0"))
+				setDefault("tls_cert_id", nil)
+				setDefault("egress_proxy_id", nil)
 				if err := normalizeShortID("endpoints"); err != nil {
 					return err
 				}
@@ -466,7 +472,7 @@ func writeBackupTable(ctx context.Context, tx *sql.Tx, table backupTable, upsert
 			if !ok {
 				return invalidBackup("missing column in " + table.name)
 			}
-			if value == nil && names[i] == "relay_node_id" {
+			if value == nil && (names[i] == "relay_node_id" || names[i] == "tls_cert_id" || names[i] == "egress_proxy_id") {
 				continue
 			}
 			switch col.DatabaseTypeName() {
@@ -516,6 +522,23 @@ func (b *Backup) validateFull(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	// Validate tls_certificates and egress_proxies before endpoints so FKs resolve cleanly.
+	if b.hasTLSCertificates || len(b.TLSCertificates) > 0 {
+		if err = writeBackupTable(ctx, tx, backupTable{"tls_certificates", &b.TLSCertificates, "id"}, false, false); err != nil {
+			if errors.Is(err, ErrBackup) {
+				return err
+			}
+			return invalidBackup("invalid or conflicting tls_certificates row")
+		}
+	}
+	if b.hasEgressProxies || len(b.EgressProxies) > 0 {
+		if err = writeBackupTable(ctx, tx, backupTable{"egress_proxies", &b.EgressProxies, "id"}, false, false); err != nil {
+			if errors.Is(err, ErrBackup) {
+				return err
+			}
+			return invalidBackup("invalid or conflicting egress_proxies row")
+		}
+	}
 	for _, table := range b.tables() {
 		if err = writeBackupTable(ctx, tx, table, false, false); err != nil {
 			if errors.Is(err, ErrBackup) {
@@ -525,7 +548,7 @@ func (b *Backup) validateFull(ctx context.Context) error {
 		}
 	}
 	for _, ext := range b.extendedFullTables() {
-		if !ext.present {
+		if !ext.present || ext.table.name == "tls_certificates" || ext.table.name == "egress_proxies" {
 			continue
 		}
 		if err = writeBackupTable(ctx, tx, ext.table, false, false); err != nil {
@@ -657,10 +680,29 @@ func (b *Backup) apply(ctx context.Context, tx *sql.Tx, scope string) (BackupSta
 	hasAuthPasskeys := b.hasUserPasskeyCredentials || len(b.UserPasskeyCredentials) > 0
 	hasAdmins := b.hasAdmins || len(b.Admins) > 0
 	hasAdminPasskeys := b.hasPasskeyCredentials || len(b.PasskeyCredentials) > 0
+	hasTLSCerts := b.hasTLSCertificates || len(b.TLSCertificates) > 0
+	hasEgressProxies := b.hasEgressProxies || len(b.EgressProxies) > 0
+	hasVaultKey := b.Settings["_vault_key"] != ""
 	switch scope {
 	case "full":
 		if err := b.prepareFullRestore(ctx, tx); err != nil {
 			return stats, nil, err
+		}
+		if hasTLSCerts {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM tls_certificates"); err != nil {
+				return stats, nil, err
+			}
+			if err := writeBackupTable(ctx, tx, backupTable{"tls_certificates", &b.TLSCertificates, "id"}, false, false); err != nil {
+				return stats, nil, err
+			}
+		}
+		if hasEgressProxies {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM egress_proxies"); err != nil {
+				return stats, nil, err
+			}
+			if err := writeBackupTable(ctx, tx, backupTable{"egress_proxies", &b.EgressProxies, "id"}, false, false); err != nil {
+				return stats, nil, err
+			}
 		}
 		for _, table := range b.tables() {
 			if err := writeBackupTable(ctx, tx, table, true, !hasAuthPasskeys); err != nil {
@@ -781,7 +823,11 @@ func (b *Backup) apply(ctx context.Context, tx *sql.Tx, scope string) (BackupSta
 			}
 		}
 		stats.Nodes, stats.Endpoints, stats.Users = len(b.Nodes), len(b.Endpoints), len(b.Users)
-		if _, err := tx.ExecContext(ctx, "DELETE FROM system_settings WHERE key<>'_sub_audit_key'"); err != nil {
+		preserveKeys := []string{"'_sub_audit_key'"}
+		if !hasVaultKey {
+			preserveKeys = append(preserveKeys, "'_vault_key'")
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM system_settings WHERE key NOT IN ("+strings.Join(preserveKeys, ",")+")"); err != nil {
 			return stats, nil, err
 		}
 	case "mrs":
@@ -798,7 +844,7 @@ func (b *Backup) apply(ctx context.Context, tx *sql.Tx, scope string) (BackupSta
 		}
 	}
 	for key, value := range b.Settings {
-		if key == "_sub_audit_key" || !scopeIncludesSetting(scope, key) {
+		if key == "_sub_audit_key" || (key == "_vault_key" && !hasVaultKey) || !scopeIncludesSetting(scope, key) {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO system_settings(key,value) VALUES(?,?)", key, value); err != nil {
@@ -815,7 +861,7 @@ func (b *Backup) apply(ctx context.Context, tx *sql.Tx, scope string) (BackupSta
 				return stats, nil, err
 			}
 		}
-		for _, secretKey := range []string{"_member_descriptor_key", "_sub_audit_key"} {
+		for _, secretKey := range []string{"_member_descriptor_key", "_sub_audit_key", "_vault_key"} {
 			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO system_settings(key,value) VALUES(?,?)", secretKey, db.Token()); err != nil {
 				return stats, nil, err
 			}

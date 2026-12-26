@@ -26,6 +26,15 @@ const defaults: Settings = {
   tg_bot_token: '',
   tg_chat_id: '',
   tg_enabled: 'false',
+  tg_notify_user_quota: 'true',
+  tg_notify_node_quota: 'true',
+  tg_notify_security_ban: 'true',
+  tg_notify_account_sharing: 'true',
+  tg_notify_traffic_spike: 'true',
+  tg_notify_sub_leak: 'true',
+  tg_notify_cert_acme: 'true',
+  tg_notify_egress_proxy: 'true',
+  tg_notify_agent_error: 'true',
   sub_base_url: 'https://sub.example.com',
   panel_base_url: 'https://panel.example.com',
   panel_domain: '',
@@ -136,6 +145,22 @@ const defenseSwitches: { key: string; label: string; hint: string; full?: boolea
     full: true,
   },
 ]
+const tgNotifyOptions: { key: string; label: string; hint: string }[] = [
+  { key: 'tg_notify_user_quota', label: '用户流量配额告警', hint: '成员达到 80% 预警或 100% 耗尽时推送。' },
+  { key: 'tg_notify_node_quota', label: '节点配额与自动暂停', hint: '物理节点月流量达 80% 或触发自动暂停阈值时推送。' },
+  { key: 'tg_notify_security_ban', label: '主动安全自动封禁', hint: '触发 Token 穷举 / 认证爆破等规则自动封禁 IP 时推送。' },
+  { key: 'tg_notify_account_sharing', label: '疑似多网段账号共享', hint: '同一成员短时间内在过多公网网段并发活跃时推送。' },
+  { key: 'tg_notify_traffic_spike', label: '单用户小时流量突增', hint: '成员单小时用量超过突增告警阈值时推送。' },
+  { key: 'tg_notify_sub_leak', label: '订阅链接疑似泄露', hint: '同一订阅在检测窗口内触发异常 IP/频次阈值时推送。' },
+  { key: 'tg_notify_cert_acme', label: 'ACME 证书签发与自动续期', hint: 'CF DNS-01 证书手动签发或后台自动续期成功/失败时推送。' },
+  { key: 'tg_notify_egress_proxy', label: '静态代理出口状态变更', hint: '第三方 SOCKS5/HTTP 出口启停切换（含 Fail-Closed 阻断）时推送。' },
+  { key: 'tg_notify_agent_error', label: 'Agent OTA 自动回滚告警', hint: '节点自升级试用期失败触发自动回滚 .bak 时推送。' },
+]
+function setAllTgNotify(enabled: 'true' | 'false') {
+  for (const opt of tgNotifyOptions) {
+    form.value[opt.key] = enabled
+  }
+}
 const defenseFields = [
   { key: 'active_ip_window_minutes', label: '并发设备检测窗口（分钟）', min: 1, max: 120 },
   { key: 'active_ip_limit', label: '单用户活跃网段上限', min: 2, max: 50 },
@@ -389,6 +414,21 @@ function remove(k: Passkey) {
             <Send :size="14" />发送测试消息
           </button>
         </div>
+        <div class="tg-notify-block">
+          <div class="tg-notify-head">
+            <span>通知内容订阅（按需勾选，默认全开）</span>
+            <div class="checks" style="gap: 6px;">
+              <button type="button" class="btn mini" :disabled="form.tg_enabled !== 'true'" @click="setAllTgNotify('true')">全选</button>
+              <button type="button" class="btn mini" :disabled="form.tg_enabled !== 'true'" @click="setAllTgNotify('false')">全不选</button>
+            </div>
+          </div>
+          <div class="form-grid defense-switches">
+            <label v-for="opt in tgNotifyOptions" :key="opt.key" class="check-row">
+              <input v-model="form[opt.key]" type="checkbox" true-value="true" false-value="false" :disabled="form.tg_enabled !== 'true'" />
+              <span>{{ opt.label }}<small>{{ opt.hint }}</small></span>
+            </label>
+          </div>
+        </div>
       </section>
       <section class="glass panel settings-panel">
         <header class="card-head">
@@ -454,4 +494,7 @@ function remove(k: Passkey) {
 .defense-switches label { align-items: flex-start; }
 .defense-switches input { flex: 0 0 auto; margin-top: 3px; }
 .defense-switches small { display: block; margin-top: 4px; color: var(--muted); font-weight: normal; }
+.tg-notify-block { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); display: grid; gap: 12px; }
+.tg-notify-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 13px; font-weight: 600; }
+.tg-notify-block .defense-switches { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
 </style>

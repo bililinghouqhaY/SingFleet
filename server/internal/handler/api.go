@@ -78,6 +78,10 @@ func writeAPIError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &e):
 	case errors.Is(err, db.ErrUserIdentityChanged):
 		e = apiError{409, err.Error()}
+	case errors.Is(err, service.ErrCertConflict), errors.Is(err, service.ErrEgressConflict):
+		e = apiError{http.StatusConflict, err.Error()}
+	case errors.Is(err, service.ErrCertInput), errors.Is(err, service.ErrEgressInput):
+		e = apiError{http.StatusBadRequest, err.Error()}
 	case errors.Is(err, auth.ErrCredentials), errors.Is(err, service.ErrNodeToken):
 		if r.Method == http.MethodPost {
 			if g := requestSecGuard(r); g != nil {
@@ -200,6 +204,8 @@ func NewWithReadDB(d, readDB *sql.DB, c config.Config) (http.Handler, error) {
 		r.Route("/sub-config", a.subConfigRoutes)
 		r.Route("/mrs", a.mrsRoutes)
 		r.Route("/backups", a.backupRoutes)
+		r.Route("/certs", a.certRoutes)
+		r.Route("/egress-proxies", a.egressProxyRoutes)
 		r.Get("/dashboard", wrap(a.dashboard))
 		r.Get("/status", wrap(a.adminStatus))
 		r.Get("/sub-audit", wrap(a.subAudit))
